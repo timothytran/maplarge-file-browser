@@ -1,10 +1,38 @@
-﻿<!DOCTYPE html>
-<html>
+<!DOCTYPE html>
+<html lang="en">
 <head>
     <meta charset="utf-8" />
-    <title></title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MapLarge File Browser</title>
+    <!-- Absolute paths: deep links such as /browse/docs/2024 load this same page. -->
+    <link rel="stylesheet" href="/css/app.css" />
+    <script type="module" src="/js/main.js"></script>
 </head>
 <body>
-    Hello World!
+    <main class="landing">
+        <h1>File Browser</h1>
+        <p>
+            Browse, search, upload and download files in the server's home folder.
+            The whole browser lives in a dialog, and its state is kept in the URL:
+            copy the address at any point to share or bookmark that exact view.
+        </p>
+        <button id="open-browser" type="button" class="primary big">📁 Open File Browser</button>
+        <details>
+            <summary>Keyboard shortcuts</summary>
+            <dl class="shortcuts">
+                <dt>↑ ↓ PgUp PgDn Home End</dt><dd>Move (Shift extends the selection, Ctrl/⌘ moves without selecting)</dd>
+                <dt>Enter / double-click</dt><dd>Open a folder, preview a file</dd>
+                <dt>Backspace, Alt+↑</dt><dd>Up one folder</dd>
+                <dt>Space</dt><dd>Toggle the details / preview pane</dd>
+                <dt>/ or Ctrl/⌘+F</dt><dd>Search</dd>
+                <dt>Ctrl/⌘+A, C, X, V</dt><dd>Select all, copy, cut, paste</dd>
+                <dt>F2, Delete, Shift+N, R</dt><dd>Rename, delete, new folder, refresh</dd>
+                <dt>Drag and drop</dt><dd>Drop files or folders from your computer to upload; drag items onto a folder or breadcrumb to move (hold Alt/Ctrl to copy)</dd>
+            </dl>
+        </details>
+    </main>
+
+    <!-- FileBrowser (js/components/FileBrowser.js) renders everything inside this dialog. -->
+    <dialog id="file-browser" class="file-browser"></dialog>
 </body>
 </html>

@@ -4,10 +4,12 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- The test project and the default home directory live beside the app; keep them out of its build. -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);Tests/**;App_Data/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="wwwroot\index.html" />
+    <InternalsVisibleTo Include="TestProject.Tests" />
   </ItemGroup>
 
 </Project>
