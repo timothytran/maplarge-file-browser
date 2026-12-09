@@ -7,6 +7,38 @@ files in a configurable home folder on the server.
 Built on the provided `TestProject` starter: the sample `TestController` is gone, everything
 else is original code.
 
+## Screenshots
+
+**Landing page.** The live card shows the home folder's real sizes; **Open File Browser** opens the dialog.
+
+![Landing page](docs/screenshots/landing.png)
+
+**Browsing, sorted by size.** Each folder's size is a recursive total with a bar relative to the largest, and the
+status bar counts folders, files and bytes for the current view.
+
+![Home folder sorted by size](docs/screenshots/browse.png)
+
+**Preview pane** (Space). Text files show their contents, images show the picture. The URL holds the folder,
+the focused file and whether the preview is open, so this exact view is a bookmarkable link.
+
+![Preview of a text file](docs/screenshots/preview.png)
+
+**Search** below the current folder, with each hit's location, how many entries were scanned and how long it took.
+
+![Search results](docs/screenshots/search.png)
+
+**Right-click menu** with keyboard shortcuts for open, download as zip, copy link, cut, copy, rename and delete.
+
+![Context menu on a folder](docs/screenshots/context-menu.png)
+
+**Dark mode** follows the system setting. **Phone** layout, checked at 393 px wide:
+
+<p>
+  <img src="docs/screenshots/dark.png" alt="Dark mode" width="72%">
+  &nbsp;
+  <img src="docs/screenshots/phone.png" alt="Phone layout" width="22%">
+</p>
+
 ## Run it
 
 Requires the .NET 8 SDK. Visual Studio 2022+, Rider and VS Code open `TestProject.sln` as is.
