@@ -1,15 +1,17 @@
-import { h, isTyping } from '../core/dom.js';
+import { h, isTyping, replaceChildren } from '../core/dom.js';
 import { ApiError, isAbort } from '../core/api.js';
 import { formatBytes, parentOf, plural } from '../core/format.js';
 import { moveFocus, retain, select, selectAll } from '../core/selection.js';
 import { sortEntries } from '../core/sorting.js';
 import { Store } from '../core/store.js';
+import { icon } from '../core/icons.js';
 import { buildUrl, DEFAULT_STATE, parseUrl, pickUrlState } from '../core/urlState.js';
+import { ContextMenu } from './ContextMenu.js';
 import { askText, confirmAction, toast } from './Dialogs.js';
 import { FileList } from './FileList.js';
 import { PreviewPane } from './PreviewPane.js';
 import { StatusBar } from './StatusBar.js';
-import { Toolbar } from './Toolbar.js';
+import { MOD, Toolbar } from './Toolbar.js';
 import { collectDroppedFiles, UploadTray } from './Uploads.js';
 
 const FOCUS_URL_DELAY_MS = 300;    // arrow-key focus changes are written to the URL once they settle
@@ -61,15 +63,21 @@ export class FileBrowser {
             onKeyDown: (event) => this.#onListKey(event),
             onDropFiles: (dataTransfer, folder) => this.#dropFiles(dataTransfer, folder),
             onMoveInto: (paths, folder, copy) => actions.moveInto(paths, folder, copy),
+            onContextMenu: (entry, x, y) => this.#openContextMenu(entry, x, y),
         });
         this.preview = new PreviewPane(api, actions);
-        this.status = new StatusBar();
+        this.status = new StatusBar({ onClearSelection: () => this.#setSelection({ selected: new Set(), anchor: '', focus: '' }) });
         this.uploads = new UploadTray();
+        this.menu = new ContextMenu(dialog);
+        this.titleChips = h('div', { class: 'chips' });
 
         dialog.replaceChildren(
             h('header', { class: 'fb-titlebar' },
+                h('span', { class: 'badge-icon' }, icon('layers')),
                 h('h2', { id: 'fb-title' }, 'File Browser'),
-                h('button', { type: 'button', class: 'fb-close', 'aria-label': 'Close', title: 'Close (Esc)', onclick: () => this.close() }, '✕')),
+                this.titleChips,
+                h('span', { class: 'spacer' }),
+                h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close · Esc', 'data-tip-align': 'end', onclick: () => this.close() }, icon('close'))),
             this.toolbar.el,
             h('div', { class: 'fb-main' }, this.list.el, this.preview.el),
             this.uploads.el,
@@ -255,6 +263,7 @@ export class FileBrowser {
         const readOnly = !!state.info?.readOnly;
 
         this.toolbar.update(state);
+        if (state.info !== previous.info) this.#renderTitleChips(state.info);
         this.list.update({
             rows,
             selected: state.selected,
@@ -268,7 +277,10 @@ export class FileBrowser {
             cut: state.clipboard?.mode === 'cut' ? new Set(state.clipboard.paths) : new Set(),
             loading: state.status === 'loading',
             readOnly,
-            emptyText: state.status === 'error' ? state.error : state.query ? 'Nothing matches this search.' : 'This folder is empty. Drop files here to upload them.',
+            // Bars show each item's share of the view: of the recursive total once known, of the files in a search.
+            sizeTotal: state.view?.mode === 'search' ? state.view.totals.fileBytes : state.sizes?.total?.bytes ?? null,
+            dropLabel: state.path ? `/${state.path}` : state.info?.homeName ?? 'Home',
+            empty: this.#emptyState(state),
         });
         this.list.el.classList.toggle('loading', state.status === 'loading');
         this.status.update(state, rows);
@@ -281,6 +293,77 @@ export class FileBrowser {
             const where = state.path ? `/${state.path}` : state.info?.homeName ?? 'Home';
             document.title = state.open ? `${state.query ? `“${state.query}” in ` : ''}${where} · File Browser` : 'MapLarge File Browser';
         }
+    }
+
+    /** What an empty list says, and what it offers to do next. */
+    #emptyState(state) {
+        const actions = this.#actions();
+        const writable = !state.info?.readOnly;
+        if (state.status === 'error') {
+            return {
+                icon: 'alert', tone: 'red', title: 'Couldn’t open this folder', text: state.error,
+                actions: [{ label: 'Try again', icon: 'refresh', onClick: actions.refresh }, state.path && { label: 'Go home', icon: 'home', onClick: () => actions.openFolder('') }].filter(Boolean),
+            };
+        }
+        if (state.query) {
+            return {
+                icon: 'search', tone: 'violet', title: 'No matches',
+                text: `Nothing named like “${state.query}” in ${state.path ? `/${state.path}` : 'the home folder'} or below. Try fewer words, or a wildcard such as *.pdf.`,
+                actions: [{ label: 'Clear search', icon: 'close', onClick: () => actions.search('') }],
+            };
+        }
+        return {
+            icon: 'folder', tone: 'amber', title: 'This folder is empty',
+            text: writable ? 'Drop files or folders here, or upload them from your computer.' : 'There is nothing here yet.',
+            actions: writable ? [
+                { label: 'Upload files', icon: 'upload', onClick: () => this.toolbar.pickFiles() },
+                { label: 'New folder', icon: 'folderPlus', onClick: actions.newFolder },
+            ] : [],
+        };
+    }
+
+    #renderTitleChips(info) {
+        replaceChildren(this.titleChips,
+            info && h('span', { class: 'chip home', 'data-tip': 'The server’s home directory: nothing outside it can be reached' }, icon('home'), info.homeName),
+            info?.readOnly && h('span', { class: 'chip warn', 'data-tip': 'The server is in read-only mode: browsing and downloads only' }, icon('lock'), 'Read-only'));
+    }
+
+    /** The right-click menu: for an item (with the selection), or for the folder itself (empty space). */
+    #openContextMenu(entry, x, y) {
+        const state = this.#store.state;
+        const actions = this.#actions();
+        const writable = !state.info?.readOnly;
+        const count = state.selected.size;
+
+        if (!entry) {
+            if (state.query) return;
+            this.menu.open([
+                { label: 'New folder', icon: 'folderPlus', shortcut: '⇧N', disabled: !writable, onSelect: actions.newFolder },
+                { label: 'Upload files…', icon: 'upload', disabled: !writable, onSelect: () => this.toolbar.pickFiles() },
+                { label: 'Upload a folder…', icon: 'uploadFolder', disabled: !writable, onSelect: () => this.toolbar.pickFolder() },
+                { label: state.clipboard ? `Paste ${plural(state.clipboard.paths.length, 'item')}` : 'Paste', icon: 'paste', shortcut: `${MOD}V`, disabled: !writable || !state.clipboard, onSelect: actions.paste },
+                'separator',
+                { label: 'Copy link to this folder', icon: 'link', onSelect: () => actions.copyLink('') },
+                { label: 'Refresh', icon: 'refresh', shortcut: 'R', onSelect: actions.refresh },
+            ], x, y);
+            return;
+        }
+
+        const many = count > 1;
+        this.menu.open([
+            entry.isDirectory
+                ? { label: 'Open', icon: 'open', shortcut: '↵', onSelect: () => this.#activate(entry) }
+                : { label: 'Preview', icon: 'preview', shortcut: 'Space', onSelect: () => this.#activate(entry) },
+            { label: many ? `Download ${count} items (.zip)` : entry.isDirectory ? 'Download as .zip' : 'Download', icon: 'download', onSelect: actions.download },
+            !many && { label: 'Copy link', icon: 'link', onSelect: () => actions.copyLink(entry.path) },
+            'separator',
+            { label: 'Cut', icon: 'cut', shortcut: `${MOD}X`, disabled: !writable, onSelect: actions.cut },
+            { label: 'Copy', icon: 'copy', shortcut: `${MOD}C`, disabled: !writable, onSelect: actions.copy },
+            entry.isDirectory && !many && state.clipboard && { label: `Paste into “${entry.name}”`, icon: 'paste', disabled: !writable, onSelect: () => actions.paste(entry.path) },
+            { label: 'Rename…', icon: 'rename', shortcut: 'F2', disabled: !writable || many, onSelect: actions.rename },
+            'separator',
+            { label: many ? `Delete ${count} items…` : 'Delete…', icon: 'trash', shortcut: 'Del', danger: true, disabled: !writable, onSelect: actions.remove },
+        ], x, y);
     }
 
     // ------------------------------------------------------------------ keyboard
@@ -306,6 +389,8 @@ export class FileBrowser {
             Delete: () => actions.remove(),
             F2: () => actions.rename(),
             ' ': () => actions.togglePreview(),
+            ContextMenu: () => this.#menuAtFocus(),
+            F10: () => e.shiftKey && this.#menuAtFocus(),
         }[e.key];
 
         const shortcut = ctrl && {
@@ -320,6 +405,12 @@ export class FileBrowser {
             e.preventDefault();
             action();
         }
+    }
+
+    #menuAtFocus() {
+        const entry = this.#rows().find((r) => r.path === this.#store.state.focus) ?? null;
+        const rect = entry ? this.list.rowRect(entry.path) : this.list.viewport.getBoundingClientRect();
+        this.#openContextMenu(entry, rect.left + 48, rect.top + (entry ? rect.height : 24));
     }
 
     #onDialogKey(e) {
@@ -365,7 +456,10 @@ export class FileBrowser {
 
             newFolder: async () => {
                 if (state().info?.readOnly || state().query) return;
-                const name = await askText(host, { title: 'New folder', label: 'Name', value: 'New folder', confirmText: 'Create' });
+                const name = await askText(host, {
+                    title: 'New folder', text: `Inside ${state().path ? `/${state().path}` : state().info?.homeName ?? 'Home'}`,
+                    label: 'Folder name', value: 'New folder', confirmText: 'Create folder', iconName: 'folderPlus', tone: 'amber',
+                });
                 if (!name) return;
                 await this.#run(async () => {
                     const created = await api.createFolder(state().path, name);
@@ -377,7 +471,7 @@ export class FileBrowser {
                 const [path] = selectedPaths();
                 const entry = this.#rows().find((e) => e.path === path);
                 if (!entry || selectedPaths().length !== 1) return;
-                const name = await askText(host, { title: 'Rename', label: 'New name', value: entry.name, confirmText: 'Rename', selectStem: !entry.isDirectory });
+                const name = await askText(host, { title: `Rename ${entry.isDirectory ? 'folder' : 'file'}`, label: 'New name', value: entry.name, confirmText: 'Rename', selectStem: !entry.isDirectory });
                 if (!name || name === entry.name) return;
                 await this.#run(async () => {
                     const renamed = await api.rename(entry.path, name);
@@ -390,7 +484,11 @@ export class FileBrowser {
                 if (paths.length === 0 || state().info?.readOnly) return;
                 const what = paths.length === 1 ? `“${paths[0].split('/').pop()}”` : plural(paths.length, 'item');
                 const ok = await confirmAction(host, {
-                    title: 'Delete', message: `Delete ${what}? Folders are deleted with everything in them. This cannot be undone.`, confirmText: 'Delete', danger: true,
+                    title: `Delete ${what}?`,
+                    message: this.#rows().some((e) => e.isDirectory && paths.includes(e.path))
+                        ? 'Folders are deleted with everything inside them. This cannot be undone.'
+                        : 'This removes it from the server for good. This cannot be undone.',
+                    confirmText: 'Delete', danger: true,
                 });
                 if (!ok) return;
                 await this.#run(async () => {
@@ -401,9 +499,10 @@ export class FileBrowser {
 
             cut: () => this.#toClipboard('cut', selectedPaths()),
             copy: () => this.#toClipboard('copy', selectedPaths()),
-            paste: async () => {
-                const { clipboard, path } = state();
-                if (!clipboard || state().query) return;
+            paste: async (into) => {
+                const { clipboard } = state();
+                const path = typeof into === 'string' ? into : state().path;
+                if (!clipboard || (state().query && typeof into !== 'string')) return;
                 await this.#run(async () => {
                     const result = clipboard.mode === 'cut' ? await api.move(clipboard.paths, path) : await api.copy(clipboard.paths, path);
                     this.#report(result, clipboard.mode === 'cut' ? 'Moved' : 'Copied');
@@ -429,6 +528,21 @@ export class FileBrowser {
             },
 
             upload: (files, destination) => this.#upload(files, destination ?? state().path),
+
+            /** Copies a link that reopens exactly this view, with `path` focused (and previewed if it is a file). */
+            copyLink: async (path) => {
+                const entry = this.#rows().find((e) => e.path === path);
+                const target = path === '' || entry?.isDirectory
+                    ? { ...pickUrlState(state()), path: path || state().path, query: '', focus: '', preview: false }
+                    : { ...pickUrlState(state()), focus: path, preview: true };
+                const url = new URL(buildUrl({ ...target, open: true }), location.origin).href;
+                try {
+                    await navigator.clipboard.writeText(url);
+                    toast(host, 'Link copied: it opens exactly this view.', 'success');
+                } catch {
+                    await askText(host, { title: 'Copy this link', label: 'Link', value: url, confirmText: 'Done', iconName: 'link' });
+                }
+            },
         };
     }
 

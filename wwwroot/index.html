@@ -3,34 +3,120 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0a1828" media="(prefers-color-scheme: dark)" />
     <title>MapLarge File Browser</title>
     <!-- Absolute paths: deep links such as /browse/docs/2024 load this same page. -->
+    <!-- Roboto, the typeface of maplarge.com. The page falls back to the system font when offline. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&amp;display=swap" />
     <link rel="stylesheet" href="/css/app.css" />
     <script type="module" src="/js/main.js"></script>
 </head>
 <body>
-    <main class="landing">
-        <h1>File Browser</h1>
-        <p>
-            Browse, search, upload and download files in the server's home folder.
-            The whole browser lives in a dialog, and its state is kept in the URL:
-            copy the address at any point to share or bookmark that exact view.
-        </p>
-        <button id="open-browser" type="button" class="primary big">📁 Open File Browser</button>
-        <details>
-            <summary>Keyboard shortcuts</summary>
-            <dl class="shortcuts">
-                <dt>↑ ↓ PgUp PgDn Home End</dt><dd>Move (Shift extends the selection, Ctrl/⌘ moves without selecting)</dd>
-                <dt>Enter / double-click</dt><dd>Open a folder, preview a file</dd>
-                <dt>Backspace, Alt+↑</dt><dd>Up one folder</dd>
-                <dt>Space</dt><dd>Toggle the details / preview pane</dd>
-                <dt>/ or Ctrl/⌘+F</dt><dd>Search</dd>
-                <dt>Ctrl/⌘+A, C, X, V</dt><dd>Select all, copy, cut, paste</dd>
-                <dt>F2, Delete, Shift+N, R</dt><dd>Rename, delete, new folder, refresh</dd>
-                <dt>Drag and drop</dt><dd>Drop files or folders from your computer to upload; drag items onto a folder or breadcrumb to move (hold Alt/Ctrl to copy)</dd>
-            </dl>
-        </details>
+    <header class="site-header">
+        <span class="brand"><span class="badge-icon" data-icon="layers"></span>File Browser</span>
+        <span class="chip">Built for MapLarge · Developer Test 2026</span>
+    </header>
+
+    <main>
+        <section class="band">
+            <div class="hero">
+                <div>
+                    <p class="eyebrow">ASP.NET Core API · Vanilla JavaScript</p>
+                    <h1>Every file on the server, one click away.</h1>
+                    <p class="lede">
+                        Browse, search, upload and download the server's home folder. The whole browser lives in a
+                        dialog and every view has its own address, so you can bookmark or share exactly what you see.
+                    </p>
+                    <div class="hero-actions">
+                        <button id="open-browser" type="button" class="btn large"><span data-icon="folder"></span>Open File Browser</button>
+                        <a class="btn large ghost" href="/api/files" target="_blank" rel="noopener"><span data-icon="code"></span>View the JSON API</a>
+                    </div>
+                    <p class="hero-hint">Tip: press <kbd>/</kbd> to search, <kbd>Space</kbd> to preview, and drop files anywhere on the list to upload.</p>
+                </div>
+
+                <!-- Filled from the API by main.js: the real home folder, not a picture of one. -->
+                <a id="live-card" class="live-card" href="/browse/" aria-label="Open the home folder">
+                    <div class="live-head">
+                        <span class="badge-icon lg tone-amber" data-icon="home"></span>
+                        <div><strong id="live-name">Home folder</strong><small>Server home directory</small></div>
+                        <span class="chip ok" id="live-state"><span data-icon="check"></span>Live</span>
+                    </div>
+                    <div class="live-rows" id="live-rows">
+                        <div class="live-row"><span class="badge-icon"></span><span class="skeleton" style="width: 60%"></span></div>
+                        <div class="live-row"><span class="badge-icon"></span><span class="skeleton" style="width: 45%"></span></div>
+                        <div class="live-row"><span class="badge-icon"></span><span class="skeleton" style="width: 52%"></span></div>
+                    </div>
+                    <div class="live-foot" id="live-foot"></div>
+                </a>
+            </div>
+        </section>
+
+        <section class="section">
+            <h2>Built to be fast and safe</h2>
+            <p>Original C# and JavaScript, with no UI framework and no build step.</p>
+            <div class="features">
+                <article class="card">
+                    <span class="badge-icon lg tone-blue" data-icon="link"></span>
+                    <h3>Deep links everywhere</h3>
+                    <p>Folder, search, sort, focused file and preview all live in the URL. Back and Forward work as you'd expect.</p>
+                </article>
+                <article class="card">
+                    <span class="badge-icon lg tone-violet" data-icon="search"></span>
+                    <h3>Search that understands you</h3>
+                    <p>Plain words, wildcards like <code>*.pdf</code>, <code>ext:cs,js</code>, <code>type:folder</code> and "exact phrases", across every subfolder.</p>
+                </article>
+                <article class="card">
+                    <span class="badge-icon lg tone-green" data-icon="bolt"></span>
+                    <h3>Fast at any size</h3>
+                    <p>A virtualized list draws 30 rows for 100,000 files. Folder sizes come from a single shared, cached scan.</p>
+                </article>
+                <article class="card">
+                    <span class="badge-icon lg tone-red" data-icon="shield"></span>
+                    <h3>Sandboxed by design</h3>
+                    <p>One gate checks every path. Traversal and symlink escapes are refused, and previews can never run script.</p>
+                </article>
+            </div>
+        </section>
+
+        <section class="section shortcuts-section" style="padding-top: 0">
+            <h2>Keyboard shortcuts</h2>
+            <p>Everything also works with the mouse, by right-clicking or by drag and drop.</p>
+            <div class="shortcut-grid">
+                <div class="shortcut"><span>Move the selection</span><span class="keys"><kbd>↑</kbd><kbd>↓</kbd></span></div>
+                <div class="shortcut"><span>Extend the selection</span><span class="keys"><kbd>Shift</kbd><kbd>↑</kbd><kbd>↓</kbd></span></div>
+                <div class="shortcut"><span>Open folder / preview file</span><span class="keys"><kbd>Enter</kbd></span></div>
+                <div class="shortcut"><span>Up one folder</span><span class="keys"><kbd>Backspace</kbd></span></div>
+                <div class="shortcut"><span>Details and preview</span><span class="keys"><kbd>Space</kbd></span></div>
+                <div class="shortcut"><span>Search</span><span class="keys"><kbd>/</kbd></span></div>
+                <div class="shortcut"><span>Select all</span><span class="keys"><kbd class="mod">Ctrl</kbd><kbd>A</kbd></span></div>
+                <div class="shortcut"><span>Copy, cut, paste</span><span class="keys"><kbd class="mod">Ctrl</kbd><kbd>C</kbd><kbd>X</kbd><kbd>V</kbd></span></div>
+                <div class="shortcut"><span>Rename</span><span class="keys"><kbd>F2</kbd></span></div>
+                <div class="shortcut"><span>Delete</span><span class="keys"><kbd>Delete</kbd></span></div>
+                <div class="shortcut"><span>New folder</span><span class="keys"><kbd>Shift</kbd><kbd>N</kbd></span></div>
+                <div class="shortcut"><span>Refresh</span><span class="keys"><kbd>R</kbd></span></div>
+            </div>
+        </section>
     </main>
+
+    <footer class="site-footer">
+        <div class="footer-inner">
+            <div class="footer-author">
+                <span class="avatar" aria-hidden="true">TT</span>
+                <div>
+                    <strong>Built by Timothy Tran</strong>
+                    <small>for MapLarge · Software Developer Test Project 2026</small>
+                </div>
+            </div>
+            <nav class="footer-links" aria-label="Project links">
+                <a href="/browse/"><span data-icon="folder"></span>Open the browser</a>
+                <a href="/api/files" target="_blank" rel="noopener"><span data-icon="code"></span>JSON API</a>
+            </nav>
+        </div>
+        <p class="footer-meta">ASP.NET Core 8 · Vanilla JavaScript · No UI framework, no build step</p>
+    </footer>
 
     <!-- FileBrowser (js/components/FileBrowser.js) renders everything inside this dialog. -->
     <dialog id="file-browser" class="file-browser"></dialog>

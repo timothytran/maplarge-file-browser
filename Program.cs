@@ -29,7 +29,12 @@ namespace TestProject {
 
             app.UseExceptionHandler();
             app.UseDefaultFiles();
-            app.UseStaticFiles();
+            app.UseStaticFiles(new StaticFileOptions {
+                // In development, always revalidate (cheap with ETags) so an edited script is never served stale.
+                OnPrepareResponse = ctx => {
+                    if (app.Environment.IsDevelopment()) ctx.Context.Response.Headers.CacheControl = "no-cache";
+                },
+            });
             app.MapControllers();
             // Deep links such as /browse/docs/2024?q=report load the single page app, which reads the URL.
             app.MapFallbackToFile("browse/{**path}", "index.html");

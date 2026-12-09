@@ -1,5 +1,6 @@
 import { h, setText } from '../core/dom.js';
 import { formatBytes, plural } from '../core/format.js';
+import { icon, setIcon } from '../core/icons.js';
 
 /**
  * Turns a drop into a flat list of { file, relativePath }, walking into dropped folders.
@@ -38,44 +39,65 @@ async function walk(entry, prefix, out) {
 }
 
 /**
- * The upload tray: one line per upload with a progress bar and a cancel button.
- * Finished lines disappear after a moment; failed ones stay until dismissed.
+ * The upload tray: one card per upload, the same shape as every status card in the app:
+ * a round tinted icon, a bold title, the percentage at the right, a gradient progress bar and a
+ * small meta row. Finished cards turn green and leave by themselves; failed ones stay until dismissed.
  */
 export class UploadTray {
     constructor() {
         this.el = h('div', { class: 'fb-uploads', 'aria-live': 'polite' });
     }
 
-    /** Adds a line for an upload of `files` into `destinationLabel`; returns callbacks to drive it. */
+    /** Adds a card for an upload of `files` into `destinationLabel`; returns callbacks to drive it. */
     add(files, destinationLabel, abort) {
         const total = files.reduce((sum, f) => sum + f.file.size, 0);
-        const label = files.length === 1 ? files[0].relativePath : plural(files.length, 'file');
-        const bar = h('progress', { max: '100', value: '0' });
-        const text = h('span', { class: 'fb-upload-text' }, `${label} → ${destinationLabel} · ${formatBytes(total)}`);
-        const percent = h('span', { class: 'fb-upload-percent' }, '0%');
-        const cancel = h('button', { type: 'button', class: 'link', title: 'Cancel upload', onclick: abort }, '✕');
-        const line = h('div', { class: 'fb-upload' }, text, bar, percent, cancel);
-        this.el.append(line);
+        const title = files.length === 1 ? files[0].relativePath : plural(files.length, 'file');
 
-        const dismiss = (delay) => setTimeout(() => line.remove(), delay);
+        const badge = h('span', { class: 'badge-icon tone-blue' }, icon('upload'));
+        const pct = h('span', { class: 'pct' }, '0%');
+        const fill = h('span', { style: { width: '0%' } });
+        const bar = h('span', { class: 'bar', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': '0', 'aria-label': `Uploading ${title}` }, fill);
+        const meta = h('span', { class: 'up-meta' }, `0 B of ${formatBytes(total)} · to ${destinationLabel}`);
+        const action = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Cancel upload', 'data-tip': 'Cancel upload', 'data-tip-align': 'end', 'data-tip-pos': 'above', onclick: abort }, icon('close'));
+        const card = h('div', { class: 'up-card' },
+            badge,
+            h('div', { class: 'up-title' }, h('strong', { title }, title), pct),
+            action,
+            bar,
+            meta);
+        this.el.append(card);
+
+        const finish = (kind, iconName, tone) => {
+            card.classList.add(kind);
+            badge.className = `badge-icon tone-${tone}`;
+            setIcon(badge.firstChild, iconName);
+        };
+
         return {
             progress(loaded, size) {
-                const p = Math.round((loaded / size) * 100);
-                bar.value = p;
-                setText(percent, `${p}%`);
+                const p = Math.min(100, Math.round((loaded / size) * 100));
+                fill.style.width = `${p}%`;
+                bar.setAttribute('aria-valuenow', String(p));
+                setText(pct, `${p}%`);
+                setText(meta, `${formatBytes(loaded)} of ${formatBytes(size)} · to ${destinationLabel}`);
             },
             done(message) {
-                bar.value = 100;
-                setText(percent, '✓');
-                setText(text, message);
-                cancel.remove();
-                dismiss(2500);
+                finish('done', 'check', 'green');
+                bar.classList.add('ok');
+                fill.style.width = '100%';
+                setText(pct, '100%');
+                setText(meta, `${message} · ${formatBytes(total)} to ${destinationLabel}`);
+                action.remove();
+                setTimeout(() => card.remove(), 3000);
             },
             failed(message) {
-                line.classList.add('failed');
-                setText(text, message);
-                setText(cancel, 'Dismiss');
-                cancel.onclick = () => line.remove();
+                finish('failed', 'alert', 'red');
+                bar.classList.add('failed');
+                setText(pct, '');
+                setText(meta, message);
+                action.setAttribute('aria-label', 'Dismiss');
+                action.dataset.tip = 'Dismiss';
+                action.onclick = () => card.remove();
             },
         };
     }

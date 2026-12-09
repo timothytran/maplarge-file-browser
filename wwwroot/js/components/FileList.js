@@ -1,7 +1,8 @@
-import { h, setText, toggleClass } from '../core/dom.js';
-import { formatBytes, formatCount, formatDate, iconOf, kindOf, parentOf } from '../core/format.js';
+import { h, replaceChildren, setText, toggleClass } from '../core/dom.js';
+import { formatBytes, formatCount, formatDate, kindOf, parentOf } from '../core/format.js';
+import { icon, kindStyle, setIcon } from '../core/icons.js';
 
-const ROW_HEIGHT = 32; // px, must match .fl-row in app.css
+const ROW_HEIGHT = 44; // px, must match --row-height in app.css
 const OVERSCAN = 8;    // rows rendered above and below the visible area, so fast scrolling shows no gaps
 
 const COLUMNS = [
@@ -30,6 +31,7 @@ export class FileList {
     #frame = 0;
     #dragPaths = null;   // paths being dragged from this list (null for an external drag)
     #dropTarget = '';    // folder path highlighted as a drop target
+    #emptyKey = null;
 
     constructor(handlers) {
         this.#handlers = handlers;
@@ -38,19 +40,31 @@ export class FileList {
             COLUMNS.map((c) => h('button', {
                 class: `fl-col fl-col-${c.key}`, type: 'button', role: 'columnheader', dataset: { key: c.key },
                 onclick: () => handlers.onSort(c.key),
-            }, c.label, h('span', { class: 'fl-sort-arrow', 'aria-hidden': 'true' }))));
+            }, h('span', {}, c.label), icon('up', 'fl-sort-arrow'))));
 
         this.canvas = h('div', { class: 'fl-canvas', role: 'rowgroup' });
         this.empty = h('div', { class: 'fl-empty', hidden: true });
+        this.skeleton = h('div', { class: 'fl-skeleton', 'aria-hidden': 'true', hidden: true },
+            Array.from({ length: 8 }, (_, i) => h('div', {},
+                h('span', { class: 'lead' }, h('span', { class: 'badge-icon' }), h('span', { class: 'skeleton', style: { width: `${40 + ((i * 37) % 45)}%` } })),
+                h('span', { class: 'skeleton', style: { width: '50%', justifySelf: 'end' } }))));
+        this.dropOverlay = h('div', { class: 'fl-drop', hidden: true });
         this.viewport = h('div', { class: 'fl-viewport', tabindex: '0', role: 'grid', 'aria-label': 'Files and folders', 'aria-multiselectable': 'true' },
-            this.canvas, this.empty);
-        this.el = h('div', { class: 'file-list' }, this.header, this.viewport);
+            this.canvas, this.empty, this.skeleton);
+        this.el = h('div', { class: 'file-list' }, this.header, this.viewport, this.dropOverlay);
+        this.#emptyKey = null;
 
         this.viewport.addEventListener('scroll', () => this.#scheduleRender(), { passive: true });
         new ResizeObserver(() => this.#scheduleRender()).observe(this.viewport);
         this.#wirePointer();
         this.#wireDragAndDrop();
         this.viewport.addEventListener('keydown', (e) => handlers.onKeyDown(e));
+    }
+
+    /** The on-screen position of a row (for a context menu opened from the keyboard). */
+    rowRect(path) {
+        const row = this.#pool.find((r) => !r.hidden && this.#view.rows[Number(r.dataset.index)]?.path === path);
+        return row?.getBoundingClientRect() ?? this.viewport.getBoundingClientRect();
     }
 
     /** Re-renders with new data. Cheap to call often: only changed rows are updated. */
@@ -69,11 +83,12 @@ export class FileList {
             const active = key === view.sort;
             button.hidden = COLUMNS.find((c) => c.key === key).searchOnly && !view.search;
             button.setAttribute('aria-sort', active ? (view.desc ? 'descending' : 'ascending') : 'none');
-            setText(button.lastChild, active ? (view.desc ? '▼' : '▲') : '');
         }
 
-        this.empty.hidden = view.rows.length > 0 || view.loading;
-        setText(this.empty, view.emptyText ?? '');
+        const firstLoad = view.loading && view.rows.length === 0;
+        this.skeleton.hidden = !firstLoad;
+        this.empty.hidden = view.rows.length > 0 || view.loading || !view.empty;
+        if (!this.empty.hidden) this.#renderEmpty(view.empty);
         this.#render();
     }
 
@@ -133,12 +148,46 @@ export class FileList {
     #createRow() {
         return h('div', { class: 'fl-row', role: 'row', draggable: 'true' },
             h('span', { class: 'fl-cell fl-col-name', role: 'gridcell' },
-                h('span', { class: 'fl-icon', 'aria-hidden': 'true' }),
-                h('span', { class: 'fl-name' })),
+                h('span', { class: 'badge-icon' }, icon('file')),
+                h('span', { class: 'fl-name-text' },
+                    h('span', { class: 'fl-name' }),
+                    h('span', { class: 'fl-meta' }))),
             h('span', { class: 'fl-cell fl-col-location', role: 'gridcell' }),
-            h('span', { class: 'fl-cell fl-col-size', role: 'gridcell' }),
+            h('span', { class: 'fl-cell fl-col-size', role: 'gridcell' },
+                h('span', { class: 'fl-size-text' }),
+                h('span', { class: 'bar', 'aria-hidden': 'true' }, h('span')),
+                h('span', { class: 'skeleton', 'aria-hidden': 'true' })),
             h('span', { class: 'fl-cell fl-col-modified', role: 'gridcell' }),
             h('span', { class: 'fl-cell fl-col-type', role: 'gridcell' }));
+    }
+
+    /** Folder empty, nothing found, or failed: an icon, a title, a line of help and what to do next. */
+    #renderEmpty(empty) {
+        const key = JSON.stringify([empty.icon, empty.tone, empty.title, empty.text, empty.actions?.map((a) => a.label)]);
+        if (key === this.#emptyKey) return;
+        this.#emptyKey = key;
+        replaceChildren(this.empty, h('div', { class: 'empty-state' },
+            h('span', { class: `badge-icon xl tone-${empty.tone}` }, icon(empty.icon)),
+            h('h3', {}, empty.title),
+            h('p', {}, empty.text),
+            h('div', { class: 'actions' }, (empty.actions ?? []).map((a, i) =>
+                h('button', { type: 'button', class: `btn small ${i > 0 ? 'ghost' : ''}`, onclick: a.onClick }, icon(a.icon), a.label)))));
+    }
+
+    /** The full-list overlay while files from the computer are dragged over it. */
+    showDropOverlay(label) {
+        if (!label) {
+            this.dropOverlay.hidden = true;
+            return;
+        }
+        if (this.dropOverlay.hidden || this.dropOverlay.dataset.label !== label) {
+            this.dropOverlay.dataset.label = label;
+            replaceChildren(this.dropOverlay, h('div', { class: 'empty-state' },
+                h('span', { class: 'badge-icon xl tone-blue' }, icon('upload')),
+                h('h3', {}, 'Drop to upload'),
+                h('p', {}, `Files and folders go into ${label}.`)));
+        }
+        this.dropOverlay.hidden = false;
     }
 
     #fillRow(row, entry, index) {
@@ -150,7 +199,7 @@ export class FileList {
         const size = this.#sizeText(entry);
 
         // Skip the DOM work entirely when this slot already shows exactly this.
-        const signature = `${index}|${entry.path}|${entry.modified}|${size.text}|${selected}|${focused}|${cut}|${dropTarget}|${view.search}`;
+        const signature = `${index}|${entry.path}|${entry.modified}|${size.text}|${size.share}|${size.pending}|${selected}|${focused}|${cut}|${dropTarget}|${view.search}`;
         if (row._signature === signature) return;
         row._signature = signature;
 
@@ -166,8 +215,13 @@ export class FileList {
         toggleClass(row, 'drop-target', dropTarget);
 
         const [nameCell, locationCell, sizeCell, modifiedCell, typeCell] = row.children;
-        setText(nameCell.firstChild, iconOf(entry));
-        setText(nameCell.lastChild, entry.name);
+        const { name: iconName, tone } = kindStyle(entry);
+        const badge = nameCell.firstChild;
+        badge.className = `badge-icon tone-${tone}`;
+        setIcon(badge.firstChild, iconName);
+        const [nameText, metaText] = nameCell.lastChild.children;
+        setText(nameText, entry.name);
+        setText(metaText, view.search ? `/${parentOf(entry.path)}` : formatDate(entry.modified));
         nameCell.title = entry.name;
         locationCell.hidden = !view.search;
         if (view.search) {
@@ -175,20 +229,35 @@ export class FileList {
             setText(locationCell, location ? `/${location}` : '/');
             locationCell.title = location;
         }
-        setText(sizeCell, size.text);
+        const [sizeText, bar, skeleton] = sizeCell.children;
+        setText(sizeText, size.text);
+        sizeText.hidden = size.pending;
+        skeleton.hidden = !size.pending;
+        bar.hidden = size.share === null;
+        if (size.share !== null) bar.firstChild.style.width = `${size.share}%`;
         sizeCell.title = size.title;
         setText(modifiedCell, formatDate(entry.modified));
         setText(typeCell, kindOf(entry));
     }
 
+    /**
+     * Size text plus `share`: the item's percentage of everything in view, drawn as a thin bar so
+     * you can see at a glance where the space goes. Null when unknown.
+     */
     #sizeText(entry) {
-        if (!entry.isDirectory) return { text: formatBytes(entry.size), title: `${formatCount(entry.size)} bytes` };
+        const total = this.#view.sizeTotal;
+        const shareOf = (bytes) => (total > 0 ? Math.round((bytes / total) * 1000) / 10 : null);
+        if (!entry.isDirectory) {
+            return { text: formatBytes(entry.size), title: `${formatCount(entry.size)} bytes`, share: shareOf(entry.size), pending: false };
+        }
         const size = this.#view.folderSizes?.get(entry.name);
         if (size) {
             const text = `${this.#view.sizesPartial ? '≥ ' : ''}${formatBytes(size.bytes)}`;
-            return { text, title: `${formatCount(size.files)} files, ${formatCount(size.folders)} folders inside` };
+            return { text, title: `${formatCount(size.files)} files and ${formatCount(size.folders)} folders inside`, share: shareOf(size.bytes), pending: false };
         }
-        return this.#view.sizesPending ? { text: '…', title: 'Calculating' } : { text: '', title: '' };
+        return this.#view.sizesPending
+            ? { text: '', title: 'Calculating…', share: null, pending: true }
+            : { text: '—', title: '', share: null, pending: false };
     }
 
     // --------------------------------------------------------------- input
@@ -212,8 +281,10 @@ export class FileList {
             if (entry) this.#handlers.onActivate(entry);
         });
         this.viewport.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
             const entry = this.#entryAt(e);
             if (entry && !this.#view.selected.has(entry.path)) this.#handlers.onSelect(entry.path, {});
+            this.#handlers.onContextMenu(entry, e.clientX, e.clientY);
         });
     }
 
@@ -253,19 +324,19 @@ export class FileList {
             e.preventDefault();
             e.dataTransfer.dropEffect = internal && !(e.altKey || e.ctrlKey || e.metaKey) ? 'move' : 'copy';
             this.#setDropTarget(folder?.path ?? '');
-            toggleClass(this.el, 'drop-active', external && !folder);
+            this.showDropOverlay(external && !folder ? this.#view.dropLabel : '');
         });
         vp.addEventListener('dragleave', (e) => {
             if (!vp.contains(e.relatedTarget)) {
                 this.#setDropTarget('');
-                toggleClass(this.el, 'drop-active', false);
+                this.showDropOverlay('');
             }
         });
         vp.addEventListener('drop', (e) => {
             e.preventDefault();
             const folder = this.#folderTarget(e);
             this.#setDropTarget('');
-            toggleClass(this.el, 'drop-active', false);
+            this.showDropOverlay('');
 
             const internal = e.dataTransfer.getData(DRAG_TYPE);
             if (internal) {

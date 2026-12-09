@@ -64,7 +64,17 @@ node --test "Tests/js/*.test.mjs"        # URL state, selection, sorting, format
   folder or a breadcrumb (hold Alt/Ctrl to copy). Name clashes keep both ("report (2).pdf").
 - Performance: see below.
 - Extras: search syntax (`*.pdf`, `"exact phrase"`, `ext:cs,js`, `type:folder`), preview pane for images and
-  text, full keyboard navigation (shortcuts listed on the landing page), read-only mode, light/dark theme.
+  text, right-click menu (also Menu key / Shift+F10), "Copy link" to any view, full keyboard navigation (shortcuts
+  listed on the landing page), read-only mode, light/dark theme, phone layout down to 393 px.
+
+**Design.** The look follows MapLarge's own site (maplarge.com): Roboto, deep navy and the three logo blues, grey
+cards with a thick blue left rule, square-cornered buttons, and a navy hero over a drawn map texture
+(`wwwroot/img/map-texture.svg`, original artwork). One shape per kind of thing: square buttons, icon buttons with a dark bubble explaining each one
+(and its shortcut) on hover and keyboard focus, chips for every number, cards for status (uploads), and a round
+tinted icon per file kind. Each row's thin bar shows its share of the folder's total size, so you can see where the
+space goes. Every state is designed: skeleton while loading, empty folder, no matches and errors each say what to
+do next, a drop overlay, and a calculating total. A hand-drawn SVG icon set (`js/core/icons.js`) replaces emoji, and
+motion is short and switched off under `prefers-reduced-motion`.
 
 ## Architecture
 
@@ -87,11 +97,12 @@ wwwroot/js/
     urlState.js                    URL <-> view state
     store.js                       tiny observable store, batched notifications
     selection.js                   click / ctrl / shift / keyboard selection rules
-    sorting.js, format.js, dom.js, api.js
+    sorting.js, format.js, dom.js, api.js, icons.js
   components/
     FileBrowser.js                 the controller: state, data loading, actions, keyboard
     FileList.js                    virtualized table, drag and drop
-    Toolbar.js, StatusBar.js, PreviewPane.js, Uploads.js, Dialogs.js
+    Toolbar.js, StatusBar.js, PreviewPane.js, Uploads.js, Dialogs.js, ContextMenu.js
+wwwroot/css/app.css                design tokens and components (light/dark, phone layout)
 ```
 
 ### API

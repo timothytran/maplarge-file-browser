@@ -57,9 +57,6 @@ export function kindOf(entry) {
     return KIND_BY_EXT.get(ext) ?? (ext ? `${ext.toUpperCase()} file` : 'File');
 }
 
-const ICONS = { Folder: '📁', Image: '🖼️', Text: '📄', Code: '📜', Document: '📕', Archive: '🗜️', Audio: '🎵', Video: '🎬', 'Map data': '🗺️' };
-export const iconOf = (entry) => ICONS[kindOf(entry)] ?? '📄';
-
 /** Files the preview pane can show as text. */
 const TEXT_MAP_FORMATS = new Set(['geojson', 'kml', 'gpx']);
 export function isTextLike(entry) {
