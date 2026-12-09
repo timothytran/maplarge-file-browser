@@ -31,7 +31,7 @@ public sealed class SearchQueryTests {
 
     [Fact]
     public void Tokenize_keeps_quoted_phrases_and_tolerates_a_missing_quote() {
-        Assert.Equal(["a", "b c", "d"], SearchQuery.Tokenize("a \"b c\" d"));
-        Assert.Equal(["a", "b c"], SearchQuery.Tokenize("a \"b c"));
+        Assert.Equal(["a", "b c", "d"], SearchQuery.Tokenize("a \"b c\" d").Select(t => t.Term));
+        Assert.Equal(["a", "b c"], SearchQuery.Tokenize("a \"b c").Select(t => t.Term));
     }
 }

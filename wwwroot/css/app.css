@@ -194,6 +194,9 @@ kbd {
 [data-tip-align="start"]::after { left: 0; transform: translateY(-3px); }
 [data-tip-align="start"]:hover::after, [data-tip-align="start"]:focus-visible::after { transform: none; }
 [data-tip-pos="above"]::after { top: auto; bottom: calc(100% + 8px); }
+/* Touch screens have no hover: a tapped button would keep its bubble, and the hidden bubbles near the edge
+   would widen the page so it pans sideways. Labels are in aria-label anyway. */
+@media (hover: none) { [data-tip]::after { display: none; } }
 
 /* Round tinted icon: the one look of a file kind, a status or a feature. */
 .badge-icon {
@@ -218,6 +221,7 @@ kbd {
 .bar > span { display: block; height: 100%; min-width: 3px; border-radius: inherit; background: var(--gradient); transition: width .25s ease; }
 .bar.ok > span { background: var(--c-ok); }
 .bar.failed > span { background: var(--c-danger); }
+.bar.partial > span { background: #d97706; }
 
 /* ---------------------------------------------------------------- landing page */
 
@@ -346,7 +350,8 @@ kbd {
 .fb-crumb > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-crumb:hover { background: var(--c-hover); color: var(--c-ink); }
 .fb-crumb[aria-current="page"] { color: var(--c-ink); font-weight: 650; flex-shrink: 0; max-width: 60%; }
-.fb-crumb.home { flex-shrink: 0; }
+.fb-crumb.home, .fb-crumb.more { flex-shrink: 0; }
+.fb-phone-only { display: none !important; }
 .fb-crumb.drop-target { background: var(--c-accent-soft); border-color: var(--c-accent); color: var(--c-accent); }
 .fb-crumb-search { flex: none; }
 .fb-sep { width: 14px; height: 14px; color: var(--c-line-strong); flex: none; }
@@ -503,6 +508,7 @@ kbd {
 }
 .ctx-menu button .icon { color: var(--c-muted); }
 .ctx-menu button kbd { margin-left: auto; height: 20px; font-size: 11px; color: var(--c-muted); }
+@media (pointer: coarse) { .ctx-menu button kbd { display: none; } } /* no keyboard to use them with */
 .ctx-menu button:hover, .ctx-menu button:focus-visible { background: var(--c-hover); outline: none; }
 .ctx-menu button:disabled { opacity: .4; cursor: default; background: none; }
 .ctx-menu button.danger, .ctx-menu button.danger .icon { color: var(--c-danger); }
@@ -521,9 +527,13 @@ kbd {
     background: var(--c-bg); color: inherit; font: inherit; font-weight: 400;
 }
 .fb-modal input:focus { outline: none; border-color: var(--c-accent); box-shadow: 0 0 0 4px var(--c-accent-soft); }
+.fb-modal input[aria-invalid="true"] { border-color: var(--c-danger); }
+.fb-modal .fb-modal-error { margin-top: 8px; color: var(--c-danger); font-size: 13px; font-weight: 500; }
 .fb-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
 
 .fb-toasts { position: fixed; left: 50%; bottom: 72px; z-index: 50; display: flex; flex-direction: column; align-items: center; gap: 8px; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); pointer-events: none; }
+/* While uploads are listed at the bottom, messages appear at the top so they never cover the upload cards. */
+.file-browser:has(.fb-uploads:not(:empty)) .fb-toasts { bottom: auto; top: 84px; }
 .fb-toast {
     display: flex; align-items: center; gap: 10px; padding: 10px 16px 10px 12px;
     border-radius: 6px; background: var(--c-bubble); color: #fff; box-shadow: var(--shadow-lg);
@@ -564,7 +574,12 @@ kbd {
     .hero-hint, .shortcuts-section { display: none; } /* keyboard help means nothing on a phone */
     .hero-actions .btn { flex: 1 1 auto; }
 
-    .file-browser { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+    .file-browser { width: 100vw; height: 100dvh; border: 0; border-radius: 0; overflow-x: clip; }
+    /* Breadcrumbs: home, "…" and the current folder only; "…" opens the parent. */
+    .fb-phone-only { display: inline-flex !important; }
+    .fb-crumbs .fb-mid { display: none !important; }
+    .fb-crumb.home > span { display: none; }
+    .fb-crumb[aria-current="page"] { max-width: none; flex-shrink: 1; min-width: 0; }
     .file-browser[open] { animation: none; }
     .fb-titlebar { padding: 10px 10px 10px 14px; }
     .fb-titlebar .chips .chip.home { display: none; }

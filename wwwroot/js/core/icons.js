@@ -76,6 +76,8 @@ const KIND_STYLE = {
     Audio: ['audio', 'pink'],
     Video: ['video', 'indigo'],
     'Map data': ['map', 'green'],
+    'Link (outside home)': ['link', 'slate'],
+    'Broken link': ['link', 'slate'],
 };
 
 /** The icon and colour tone for a file or folder: every kind has one look everywhere. */

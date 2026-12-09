@@ -12,6 +12,12 @@ export class ApiError extends Error {
 
 export const isAbort = (error) => error?.name === 'AbortError';
 
+/** Sent with every change. A cross-site page cannot add it without a CORS preflight the server never approves (CSRF guard). */
+const WRITE_HEADER = { 'X-File-Browser': '1' };
+
+/** Longer download URLs (hundreds of selected paths) are sent as a form POST instead (servers refuse long URLs). */
+const MAX_DOWNLOAD_URL = 2000;
+
 export class FileApi {
     constructor(base = '/api') {
         this.base = base;
@@ -62,6 +68,40 @@ export class FileApi {
     }
 
     /**
+     * Starts the browser's own download of `paths` (a file, or a zip). A short selection is a plain link;
+     * a long one is a form POST, because a few hundred paths no longer fit in a URL. The form posts into a
+     * hidden frame: a zip arrives as an attachment and the frame stays blank, while an error page loads
+     * into the frame (never over the app) and is passed to `onError` as a message.
+     */
+    startDownload(paths, { onError } = {}) {
+        // Every download, short or long, is loaded in one shared hidden frame. A download leaves the frame blank
+        // (browsers fire no load event for an attachment), but an error page loads into it, so a failure can be
+        // shown in the app; a plain link would only leave a failed entry in the browser's download list.
+        const name = 'fb-download';
+        let frame = document.querySelector(`iframe[name="${name}"]`);
+        if (!frame) {
+            frame = Object.assign(document.createElement('iframe'), { name, hidden: true });
+            document.body.append(frame);
+        }
+        frame.onload = () => {
+            const text = frame.contentDocument?.body?.textContent ?? '';
+            if (!text) return; // a blank page
+            let message = 'The download failed.';
+            try { message = JSON.parse(text).detail || message; } catch { /* not JSON */ }
+            frame.contentDocument.body.textContent = ''; // so a later load does not report it again
+            onError?.(message);
+        };
+        // A short selection fits in a GET; a long one (a few hundred paths overflow a URL) is posted as a form.
+        const short = this.downloadUrl(paths).length <= MAX_DOWNLOAD_URL;
+        const form = Object.assign(document.createElement('form'), { method: short ? 'GET' : 'POST', action: `${this.base}/download`, target: name });
+        form.hidden = true;
+        for (const path of paths) form.append(Object.assign(document.createElement('input'), { type: 'hidden', name: 'path', value: path }));
+        document.body.append(form);
+        form.submit();
+        form.remove();
+    }
+
+    /**
      * Uploads files into `destination`. `files` is [{ file: File, relativePath: 'sub/dir/name.ext' }].
      * Uses XMLHttpRequest because fetch still cannot report upload progress.
      * Returns { promise, abort }: the promise resolves to the server's BatchResult.
@@ -74,8 +114,10 @@ export class FileApi {
                 // The third argument becomes the part's filename: it carries the folder structure.
                 form.append('files', file, relativePath || file.name);
             }
-            const query = new URLSearchParams({ path: destination, conflict });
+            // The file count lets the server allow for each file's form headers on top of the content limit.
+            const query = new URLSearchParams({ path: destination, conflict, files: String(files.length) });
             xhr.open('POST', `${this.base}/upload?${query}`);
+            for (const [name, value] of Object.entries(WRITE_HEADER)) xhr.setRequestHeader(name, value);
             xhr.responseType = 'json';
             xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded, e.total);
             xhr.onload = () => {
@@ -101,7 +143,7 @@ export class FileApi {
     #post(endpoint, body) {
         return this.#send(`${this.base}/${endpoint}`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...WRITE_HEADER },
             body: JSON.stringify(body),
         });
     }
@@ -109,7 +151,7 @@ export class FileApi {
     async #send(url, init) {
         let response;
         try {
-            response = await fetch(url, { headers: { Accept: 'application/json' }, ...init });
+            response = await fetch(url, { ...init, headers: { Accept: 'application/json', ...init?.headers } });
         } catch (error) {
             if (isAbort(error)) throw error;
             throw new ApiError(0, 'The server could not be reached.');

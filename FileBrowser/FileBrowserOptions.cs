@@ -20,7 +20,10 @@ public sealed class FileBrowserOptions {
     /// <summary>Show dot-files and files with the Hidden/System attribute.</summary>
     public bool ShowHiddenFiles { get; set; }
 
-    /// <summary>Largest request body accepted by the upload endpoint.</summary>
+    /// <summary>
+    /// Most bytes of file content one upload may carry, all files together: the same figure the browser checks before
+    /// sending. (The request itself may be slightly larger, for the form framing around each file.)
+    /// </summary>
     public long MaxUploadBytes { get; set; } = 1L * 1024 * 1024 * 1024; // 1 GiB
 
     /// <summary>Default and upper bound for the number of hits one search returns.</summary>

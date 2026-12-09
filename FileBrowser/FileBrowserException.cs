@@ -17,6 +17,7 @@ public sealed class FileBrowserException : Exception {
     public static FileBrowserException NotFound(string virtualPath) =>
         new(StatusCodes.Status404NotFound, $"'{Display(virtualPath)}' does not exist.");
     public static FileBrowserException Conflict(string message) => new(StatusCodes.Status409Conflict, message);
+    public static FileBrowserException TooLarge(string message) => new(StatusCodes.Status413PayloadTooLarge, message);
 
     internal static string Display(string virtualPath) => virtualPath.Length == 0 ? "/" : virtualPath;
 }

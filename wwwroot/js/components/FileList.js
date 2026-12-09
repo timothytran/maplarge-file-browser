@@ -1,5 +1,5 @@
 import { h, replaceChildren, setText, toggleClass } from '../core/dom.js';
-import { formatBytes, formatCount, formatDate, kindOf, parentOf } from '../core/format.js';
+import { folderSizeText, formatBytes, formatCount, formatDate, isUnreachableLink, kindOf, linkNote, parentOf } from '../core/format.js';
 import { icon, kindStyle, setIcon } from '../core/icons.js';
 
 const ROW_HEIGHT = 44; // px, must match --row-height in app.css
@@ -14,6 +14,8 @@ const COLUMNS = [
 ];
 
 export const DRAG_TYPE = 'application/x-filebrowser-paths';
+
+let listCount = 0; // makes element ids unique if several lists exist
 
 /**
  * The file table, virtualized: whatever the folder holds (10 or 100,000 entries) only the rows in
@@ -32,11 +34,13 @@ export class FileList {
     #dragPaths = null;   // paths being dragged from this list (null for an external drag)
     #dropTarget = '';    // folder path highlighted as a drop target
     #emptyKey = null;
+    #id = `fl${++listCount}`;
 
     constructor(handlers) {
         this.#handlers = handlers;
 
-        this.header = h('div', { class: 'fl-header', role: 'row' },
+        // The header sits outside the scrolling grid (so it stays put); aria-owns makes it the grid's first row.
+        this.header = h('div', { class: 'fl-header', role: 'row', id: `${this.#id}-head`, 'aria-rowindex': '1' },
             COLUMNS.map((c) => h('button', {
                 class: `fl-col fl-col-${c.key}`, type: 'button', role: 'columnheader', dataset: { key: c.key },
                 onclick: () => handlers.onSort(c.key),
@@ -49,7 +53,7 @@ export class FileList {
                 h('span', { class: 'lead' }, h('span', { class: 'badge-icon' }), h('span', { class: 'skeleton', style: { width: `${40 + ((i * 37) % 45)}%` } })),
                 h('span', { class: 'skeleton', style: { width: '50%', justifySelf: 'end' } }))));
         this.dropOverlay = h('div', { class: 'fl-drop', hidden: true });
-        this.viewport = h('div', { class: 'fl-viewport', tabindex: '0', role: 'grid', 'aria-label': 'Files and folders', 'aria-multiselectable': 'true' },
+        this.viewport = h('div', { class: 'fl-viewport', tabindex: '0', role: 'grid', 'aria-label': 'Files and folders', 'aria-multiselectable': 'true', 'aria-owns': `${this.#id}-head` },
             this.canvas, this.empty, this.skeleton);
         this.el = h('div', { class: 'file-list' }, this.header, this.viewport, this.dropOverlay);
         this.#emptyKey = null;
@@ -74,7 +78,7 @@ export class FileList {
         if (rowsChanged) {
             this.#indexByPath = new Map(view.rows.map((entry, i) => [entry.path, i]));
             this.canvas.style.height = `${view.rows.length * ROW_HEIGHT}px`;
-            this.viewport.setAttribute('aria-rowcount', String(view.rows.length));
+            this.viewport.setAttribute('aria-rowcount', String(view.rows.length + 1)); // + the header row
         }
 
         toggleClass(this.el, 'search-mode', view.search);
@@ -143,10 +147,14 @@ export class FileList {
                 row._signature = '';
             }
         }
+        // Keyboard focus stays on the grid; this tells screen readers which row it is on.
+        const focusRow = this.#pool.find((r) => !r.hidden && rows[Number(r.dataset.index)]?.path === this.#view.focus);
+        if (focusRow) this.viewport.setAttribute('aria-activedescendant', focusRow.id);
+        else this.viewport.removeAttribute('aria-activedescendant');
     }
 
     #createRow() {
-        return h('div', { class: 'fl-row', role: 'row', draggable: 'true' },
+        return h('div', { class: 'fl-row', role: 'row', draggable: 'true', id: `${this.#id}-row${this.#pool.length}` },
             h('span', { class: 'fl-cell fl-col-name', role: 'gridcell' },
                 h('span', { class: 'badge-icon' }, icon('file')),
                 h('span', { class: 'fl-name-text' },
@@ -206,7 +214,7 @@ export class FileList {
         row.hidden = false;
         row.dataset.index = String(index);
         row.style.transform = `translateY(${index * ROW_HEIGHT}px)`;
-        row.setAttribute('aria-rowindex', String(index + 1));
+        row.setAttribute('aria-rowindex', String(index + 2)); // row 1 is the header
         row.setAttribute('aria-selected', String(selected));
         toggleClass(row, 'selected', selected);
         toggleClass(row, 'focused', focused);
@@ -237,7 +245,7 @@ export class FileList {
         if (size.share !== null) bar.firstChild.style.width = `${size.share}%`;
         sizeCell.title = size.title;
         setText(modifiedCell, formatDate(entry.modified));
-        setText(typeCell, kindOf(entry));
+        setText(typeCell, entry.link === 'Inside' ? `${kindOf(entry)} (link)` : kindOf(entry));
     }
 
     /**
@@ -248,12 +256,16 @@ export class FileList {
         const total = this.#view.sizeTotal;
         const shareOf = (bytes) => (total > 0 ? Math.round((bytes / total) * 1000) / 10 : null);
         if (!entry.isDirectory) {
+            if (entry.size == null) return { text: '—', title: isUnreachableLink(entry) ? linkNote(entry) : '', share: null, pending: false };
             return { text: formatBytes(entry.size), title: `${formatCount(entry.size)} bytes`, share: shareOf(entry.size), pending: false };
         }
         const size = this.#view.folderSizes?.get(entry.name);
         if (size) {
-            const text = `${this.#view.sizesPartial ? '≥ ' : ''}${formatBytes(size.bytes)}`;
-            return { text, title: `${formatCount(size.files)} files and ${formatCount(size.folders)} folders inside`, share: shareOf(size.bytes), pending: false };
+            const text = folderSizeText(size, this.#view.sizesPartial);
+            const title = text === 'No access'
+                ? 'The server is not allowed to read this folder'
+                : `${formatCount(size.files)} files and ${formatCount(size.folders)} folders inside${size.unreadable ? ' (some folders inside could not be read)' : ''}`;
+            return { text, title, share: text === 'No access' ? null : shareOf(size.bytes), pending: false };
         }
         return this.#view.sizesPending
             ? { text: '', title: 'Calculating…', share: null, pending: true }

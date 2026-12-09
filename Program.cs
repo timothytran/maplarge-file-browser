@@ -18,8 +18,9 @@ namespace TestProject {
 
             builder.Services.AddProblemDetails();
             builder.Services.AddExceptionHandler<FileBrowserExceptionHandler>();
-            builder.Services.AddControllers()
-                .AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+            builder.Services.AddControllers(o => o.Filters.Add<FileBrowserExceptionFilter>())
+                // Enums travel as names only: "conflict": 7 is a 400, not a silent Rename.
+                .AddJsonOptions(o => o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(allowIntegerValues: false)));
 
             var app = builder.Build();
 
@@ -28,6 +29,7 @@ namespace TestProject {
             app.Logger.LogInformation("Serving files from {Home}", home.Root);
 
             app.UseExceptionHandler();
+            app.UseMiddleware<SameOriginWritesMiddleware>();
             app.UseDefaultFiles();
             app.UseStaticFiles(new StaticFileOptions {
                 // In development, always revalidate (cheap with ETags) so an edited script is never served stale.
@@ -36,6 +38,8 @@ namespace TestProject {
                 },
             });
             app.MapControllers();
+            // An unknown API route gets the same ProblemDetails shape as every other error.
+            app.Map("api/{**rest}", () => Results.Problem(detail: "There is no such API endpoint.", statusCode: StatusCodes.Status404NotFound));
             // Deep links such as /browse/docs/2024?q=report load the single page app, which reads the URL.
             app.MapFallbackToFile("browse/{**path}", "index.html");
 

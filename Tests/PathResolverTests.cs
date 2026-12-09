@@ -11,20 +11,35 @@ public sealed class PathResolverTests : IDisposable {
     [InlineData("/", "")]
     [InlineData("docs", "docs")]
     [InlineData("/docs//2024/", "docs/2024")]
-    [InlineData(@"docs\2024", "docs/2024")]
     [InlineData("./docs/./2024", "docs/2024")]
     public void Normalize_produces_canonical_virtual_paths(string? input, string expected) =>
         Assert.Equal(expected, PathResolver.Normalize(input));
 
+    [Fact]
+    public void Backslash_is_a_separator_only_on_Windows() =>
+        Assert.Equal(OperatingSystem.IsWindows() ? "docs/2024" : @"docs\2024", PathResolver.Normalize(@"docs\2024"));
+
     [Theory]
     [InlineData("..")]
     [InlineData("docs/../../etc")]
+    public void Traversal_is_rejected(string input) {
+        var error = Assert.Throws<FileBrowserException>(() => _home.Paths.ToPhysical(input));
+        Assert.Equal(400, error.StatusCode);
+    }
+
+    [Theory]
     [InlineData(@"..\windows")]
     [InlineData("C:/Windows")]
     [InlineData("docs/a:b")]
-    public void Traversal_and_drive_paths_are_rejected(string input) {
-        var error = Assert.Throws<FileBrowserException>(() => _home.Paths.ToPhysical(input));
-        Assert.Equal(400, error.StatusCode);
+    public void Windows_style_paths_are_rejected_on_Windows_and_stay_inside_home_elsewhere(string input) {
+        if (OperatingSystem.IsWindows()) {
+            var error = Assert.Throws<FileBrowserException>(() => _home.Paths.ToPhysical(input));
+            Assert.Equal(400, error.StatusCode);
+        } else {
+            // On Unix '\\' and ':' are ordinary name characters: "..\\windows" is one (odd) name, not a way out.
+            var physical = PathResolver.Normalize(input).Split('/').Aggregate(_home.Paths.Root, Path.Combine);
+            Assert.StartsWith(_home.Paths.Root + Path.DirectorySeparatorChar, Path.GetFullPath(physical));
+        }
     }
 
     [Fact]

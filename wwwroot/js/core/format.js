@@ -50,8 +50,27 @@ const KINDS = [
 ];
 const KIND_BY_EXT = new Map(KINDS.flatMap(([kind, exts]) => exts.map((e) => [e, kind])));
 
+/** A link the browser cannot open: it leads outside the home folder, to nothing, or round in a loop. */
+export function isUnreachableLink(entry) {
+    return entry.link === 'Outside' || entry.link === 'Broken';
+}
+
+/** Why a link cannot be opened. */
+export function linkNote(entry) {
+    return entry.link === 'Outside'
+        ? 'This link leads outside the home folder, so it cannot be opened here. You can still rename or delete it.'
+        : 'This link leads to something that no longer exists. You can still rename or delete it.';
+}
+
+/** A folder's size as shown: "No access" when the server could read none of it, "≥ …" when only part of it. */
+export function folderSizeText(size, partial = false) {
+    if (size.unreadable && size.bytes === 0 && size.files === 0) return 'No access';
+    return `${partial || size.unreadable ? '≥ ' : ''}${formatBytes(size.bytes)}`;
+}
+
 /** A short, human type label used in the Type column and for sorting by type. */
 export function kindOf(entry) {
+    if (isUnreachableLink(entry)) return entry.link === 'Outside' ? 'Link (outside home)' : 'Broken link';
     if (entry.isDirectory) return 'Folder';
     const ext = extensionOf(entry.name);
     return KIND_BY_EXT.get(ext) ?? (ext ? `${ext.toUpperCase()} file` : 'File');

@@ -6,8 +6,9 @@ namespace TestProject.FileBrowser;
 /// A parsed search box query. Whitespace separates terms and every term must match the name:
 /// <list type="bullet">
 ///   <item><c>report</c> name contains "report" (case-insensitive)</item>
-///   <item><c>*.cs</c>, <c>img_??.png</c> wildcard match on the whole name</item>
-///   <item><c>"annual report"</c> quotes keep spaces in a term</item>
+///   <item><c>*.cs</c>, <c>img_??.png</c> wildcard match on the whole name (a name that simply contains the
+///   term, "?" and all, matches too, so typing part of "done?.txt" finds it)</item>
+///   <item><c>"annual report"</c> quotes keep spaces in a term and match it literally: <c>"more?"</c> has no wildcard</item>
 ///   <item><c>ext:pdf</c> or <c>ext:pdf,docx</c> file extension</item>
 ///   <item><c>type:file</c> / <c>type:folder</c> limit the kind of entry</item>
 /// </list>
@@ -36,8 +37,10 @@ public sealed class SearchQuery {
         var extensions = new List<string>();
         bool? directoriesOnly = null;
 
-        foreach (var term in Tokenize(text)) {
-            if (TryOption(term, "ext:", out var ext)) {
+        foreach (var (term, quoted) in Tokenize(text)) {
+            if (quoted) {
+                contains.Add(term);
+            } else if (TryOption(term, "ext:", out var ext)) {
                 extensions.AddRange(ext.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .Select(e => e.StartsWith('.') ? e : "." + e));
             } else if (TryOption(term, "type:", out var type)) {
@@ -85,7 +88,8 @@ public sealed class SearchQuery {
             }
         }
         foreach (var pattern in _wildcards) {
-            if (!FileSystemName.MatchesSimpleExpression(pattern, name, ignoreCase: true)) {
+            if (!FileSystemName.MatchesSimpleExpression(pattern, name, ignoreCase: true)
+                && !name.Contains(pattern, StringComparison.OrdinalIgnoreCase)) {
                 return false;
             }
         }
@@ -101,8 +105,8 @@ public sealed class SearchQuery {
         return false;
     }
 
-    /// <summary>Splits on whitespace, keeping "quoted phrases" together.</summary>
-    internal static IEnumerable<string> Tokenize(string text) {
+    /// <summary>Splits on whitespace, keeping "quoted phrases" together (and marked as quoted).</summary>
+    internal static IEnumerable<(string Term, bool Quoted)> Tokenize(string text) {
         var i = 0;
         while (i < text.Length) {
             while (i < text.Length && char.IsWhiteSpace(text[i])) i++;
@@ -112,12 +116,12 @@ public sealed class SearchQuery {
                 var close = text.IndexOf('"', i + 1);
                 var end = close < 0 ? text.Length : close;
                 var phrase = text[(i + 1)..end];
-                if (phrase.Length > 0) yield return phrase;
+                if (phrase.Length > 0) yield return (phrase, true);
                 i = end + 1;
             } else {
                 var start = i;
                 while (i < text.Length && !char.IsWhiteSpace(text[i])) i++;
-                yield return text[start..i];
+                yield return (text[start..i], false);
             }
         }
     }

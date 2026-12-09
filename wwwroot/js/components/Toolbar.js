@@ -16,6 +16,8 @@ export class Toolbar {
     #actions;
     #buttons = {};
     #crumbsKey = null;
+    #lastQuery = '';
+    #sentQuery = null; // the last query this box asked for, so its own search coming back is not "from elsewhere"
 
     constructor(actions) {
         this.#actions = actions;
@@ -46,7 +48,10 @@ export class Toolbar {
         const hint = h('kbd', { 'aria-hidden': 'true', 'data-tip': 'Tip: *.pdf, ext:cs,js, type:folder, "exact phrase"', 'data-tip-align': 'end' }, '/');
         this.search = h('div', { class: 'fb-search', role: 'search' }, icon('search'), this.searchInput, hint, this.clearButton);
 
-        this.runSearch = debounce(() => actions.search(this.searchInput.value), SEARCH_DELAY_MS);
+        this.runSearch = debounce(() => {
+            this.#noteSent();
+            actions.search(this.searchInput.value);
+        }, SEARCH_DELAY_MS);
         this.searchInput.addEventListener('input', () => {
             this.clearButton.hidden = !this.searchInput.value;
             hint.hidden = !!this.searchInput.value;
@@ -55,6 +60,7 @@ export class Toolbar {
         this.searchInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
                 this.runSearch.cancel();
+                this.#noteSent();
                 actions.search(this.searchInput.value);
             } else if (e.key === 'Escape' && this.searchInput.value) {
                 e.preventDefault(); // clear the search instead of closing the dialog
@@ -132,13 +138,26 @@ export class Toolbar {
             ? `Paste ${count} ${state.clipboard.mode === 'cut' ? 'cut' : 'copied'} item${count === 1 ? '' : 's'} here · ${MOD}V`
             : `Paste here · ${MOD}V`;
 
-        // Don't fight the user: only overwrite the box when the URL changed the query (Back, deep link).
-        if (document.activeElement !== this.searchInput && this.searchInput.value !== state.query) {
+        // Don't fight the user: overwrite the box only when the URL changed the query (Back, a deep link), not
+        // while they type (their text is ahead of the debounced search, so the query has not caught up yet).
+        const queryChangedElsewhere = state.query !== this.#lastQuery && state.query !== this.#sentQuery;
+        this.#lastQuery = state.query;
+        // Once the URL has caught up with what the box asked for, forget it: a later Back/Forward to that same
+        // query is history, not the box's own search.
+        if (state.query === this.#sentQuery) this.#sentQuery = null;
+        if (queryChangedElsewhere && this.searchInput.value.trim() !== state.query) {
+            this.runSearch.cancel?.();
             this.searchInput.value = state.query;
             this.clearButton.hidden = !state.query;
             this.search.querySelector('kbd').hidden = !!state.query;
         }
         this.#renderCrumbs(state);
+    }
+
+    /** Remembers the query this box is about to ask for; a search that changes nothing leaves nothing to remember. */
+    #noteSent() {
+        const query = this.searchInput.value.trim();
+        this.#sentQuery = query !== this.#lastQuery ? query : null;
     }
 
     focusSearch() {
@@ -151,6 +170,7 @@ export class Toolbar {
         this.searchInput.value = '';
         this.clearButton.hidden = true;
         this.search.querySelector('kbd').hidden = false;
+        this.#noteSent(); // a clear when nothing is searched changes nothing, so leaves nothing to remember
         this.#actions.search('');
         this.searchInput.focus();
     }
@@ -163,21 +183,30 @@ export class Toolbar {
         const segments = state.path ? state.path.split('/') : [];
         const pathAt = (i) => segments.slice(0, i + 1).join('/');
         const items = [this.#crumb([icon('home'), h('span', {}, state.info?.homeName ?? 'Home')], '', segments.length === 0 && !state.query, 'home')];
+        items[0].setAttribute('aria-label', state.info?.homeName ?? 'Home'); // its label is hidden on a phone
 
         // Long paths keep the home, the parent and the current folder; the middle folds into "…".
+        // On a phone (CSS) only home, "…" and the current folder show, and there "…" always opens the parent,
+        // so it is a separate crumb from the desktop one (which stands for the folders above the parent).
+        const last = segments.length - 1;
         let start = 0;
-        if (segments.length > MAX_CRUMBS - 1) {
-            start = segments.length - 2;
-            const hidden = segments.slice(0, start).join(' / ');
-            items.push(icon('chevron', 'fb-sep'));
-            const more = this.#crumb([h('span', {}, '…')], pathAt(start - 1), false);
+        const addMore = (upTo, extraClass) => {
+            const hidden = segments.slice(0, upTo + 1).join(' / ');
+            items.push(icon('chevron', `fb-sep ${extraClass}`));
+            const more = this.#crumb([h('span', {}, '…')], pathAt(upTo), false, `more ${extraClass}`);
             more.dataset.tip = hidden;
             more.setAttribute('aria-label', `Open ${hidden}`);
             items.push(more);
+        };
+        if (segments.length > MAX_CRUMBS - 1) {
+            start = segments.length - 2;
+            addMore(start - 1, 'fb-mid'); // desktop only
         }
+        if (segments.length >= 2) addMore(last - 1, 'fb-phone-only');
         for (let i = start; i < segments.length; i++) {
-            items.push(icon('chevron', 'fb-sep'));
-            items.push(this.#crumb([h('span', {}, segments[i])], pathAt(i), i === segments.length - 1 && !state.query));
+            const mid = i < last ? ' fb-mid' : ''; // hidden on a phone, where "…" stands for them
+            items.push(icon('chevron', `fb-sep${mid}`));
+            items.push(this.#crumb([h('span', {}, segments[i])], pathAt(i), i === last && !state.query, mid.trim()));
         }
         if (state.query) {
             items.push(icon('chevron', 'fb-sep'));

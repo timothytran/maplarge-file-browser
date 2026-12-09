@@ -4,12 +4,58 @@ import { icon } from '../core/icons.js';
 // Small modal prompts and toast messages. They are created inside the file browser's own
 // <dialog> (passed in as `host`) so they stack above it in the top layer and inherit its styles.
 
-/** Asks for a line of text. Resolves to the trimmed text, or null when cancelled. */
-export function askText(host, { title, text, label, value = '', confirmText = 'OK', selectStem = false, iconName = 'rename', tone = 'blue' }) {
+/**
+ * Asks for a line of text. Resolves to the trimmed text, or null when cancelled.
+ * With `onSubmit`, the dialog stays open while it runs and resolves to its result; if it throws, the message is
+ * shown under the field and the typed text is kept, so a name that is taken can simply be corrected.
+ */
+export function askText(host, { title, text, label, value = '', confirmText = 'OK', selectStem = false, iconName = 'rename', tone = 'blue', onSubmit, emptyMessage = 'Enter a name.' }) {
     return new Promise((resolve) => {
-        const input = h('input', { type: 'text', value, required: true, autocomplete: 'off', spellcheck: 'false' });
-        const body = [text && h('p', {}, text), h('label', {}, label, input)];
-        const dialog = modal(host, { title, iconName, tone, body, confirmText }, (ok) => resolve(ok ? input.value.trim() || null : null));
+        const input = h('input', { type: 'text', value, autocomplete: 'off', spellcheck: 'false' }); // checked on submit
+        const error = h('p', { class: 'fb-modal-error', role: 'alert', hidden: true });
+        const body = [text && h('p', {}, text), h('label', {}, label, input), error];
+        let result = null;
+        let pending = false;
+        const dialog = modal(host, { title, iconName, tone, body, confirmText }, (ok) => resolve(ok ? result : null));
+        const showError = (message) => {
+            error.textContent = message;
+            error.hidden = false;
+            input.setAttribute('aria-invalid', 'true');
+            input.focus();
+        };
+        input.addEventListener('input', () => { error.hidden = true; input.removeAttribute('aria-invalid'); });
+        const form = dialog.querySelector('form');
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault(); // closing is decided here
+            const typed = input.value.trim();
+            if (!typed && emptyMessage) {
+                showError(emptyMessage);
+                return;
+            }
+            if (!onSubmit) {
+                result = typed;
+                dialog.close('ok');
+                return;
+            }
+            // While the server works, the dialog can't be dismissed: the change may still happen, and closing
+            // would leave the list showing the old name.
+            const buttons = dialog.querySelectorAll('button');
+            buttons.forEach((b) => { b.disabled = true; });
+            pending = true;
+            try {
+                result = await onSubmit(typed);
+                pending = false;
+                dialog.close('ok');
+            } catch (failure) {
+                pending = false;
+                showError(failure.message);
+            } finally {
+                buttons.forEach((b) => { b.disabled = false; });
+            }
+        });
+        // Escape: the browser honours only one preventDefault of a dialog's cancel per user action, so stop the key itself.
+        dialog.addEventListener('keydown', (event) => { if (pending && event.key === 'Escape') event.preventDefault(); });
+        dialog.addEventListener('cancel', (event) => pending && event.preventDefault());
         dialog.showModal();
         input.focus();
         // Like desktop file managers: select "report" in "report.pdf" so typing keeps the extension.

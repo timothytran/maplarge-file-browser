@@ -5,6 +5,8 @@ import { icon, setIcon } from '../core/icons.js';
 /**
  * Turns a drop into a flat list of { file, relativePath }, walking into dropped folders.
  * (dataTransfer.files alone lists a folder as one useless zero-byte "file".)
+ * The list also carries `emptyFolders`: relative paths of dropped folders with nothing inside, which an
+ * upload of files alone would lose.
  */
 export async function collectDroppedFiles(dataTransfer) {
     const entries = [...dataTransfer.items]
@@ -17,10 +19,14 @@ export async function collectDroppedFiles(dataTransfer) {
     }
 
     const files = [];
+    files.emptyFolders = [];
     // The entries must be read before the event handler returns, which is why they are collected above.
     await Promise.all(entries.map((entry) => walk(entry, '', files)));
     return files;
 }
+
+// Finder's and Explorer's own bookkeeping files: never what the user meant to upload.
+const SYSTEM_FILES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 
 async function walk(entry, prefix, out) {
     const path = prefix ? `${prefix}/${entry.name}` : entry.name;
@@ -30,12 +36,16 @@ async function walk(entry, prefix, out) {
         return;
     }
     const reader = entry.createReader();
+    let any = false;
     // readEntries returns results in batches (100 in Chrome) and must be called until it returns none.
     for (;;) {
         const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
         if (batch.length === 0) break;
-        await Promise.all(batch.map((child) => walk(child, path, out)));
+        const wanted = batch.filter((child) => !(child.isFile && SYSTEM_FILES.has(child.name)));
+        if (wanted.length) any = true;
+        await Promise.all(wanted.map((child) => walk(child, path, out)));
     }
+    if (!any) out.emptyFolders.push(path);
 }
 
 /**
@@ -68,6 +78,7 @@ export class UploadTray {
         this.el.append(card);
 
         const finish = (kind, iconName, tone) => {
+            action.disabled = false; // it may have been turned off while the server was saving
             card.classList.add(kind);
             badge.className = `badge-icon tone-${tone}`;
             setIcon(badge.firstChild, iconName);
@@ -79,14 +90,36 @@ export class UploadTray {
                 fill.style.width = `${p}%`;
                 bar.setAttribute('aria-valuenow', String(p));
                 setText(pct, `${p}%`);
-                setText(meta, `${formatBytes(loaded)} of ${formatBytes(size)} · to ${destinationLabel}`);
+                if (loaded >= size) {
+                    // All sent: the server is putting the files in place, and a cancel now could no longer stop it.
+                    action.disabled = true;
+                    action.dataset.tip = 'Saving…';
+                    setText(meta, `Saving ${formatBytes(size)} to ${destinationLabel}…`);
+                } else {
+                    setText(meta, `${formatBytes(loaded)} of ${formatBytes(size)} · to ${destinationLabel}`);
+                }
             },
-            done(message) {
-                finish('done', 'check', 'green');
-                bar.classList.add('ok');
+            done(message, { partial = false } = {}) {
+                // Some files failed: amber, and it stays until dismissed (the toasts say which and why).
+                finish(partial ? 'partial' : 'done', partial ? 'alert' : 'check', partial ? 'amber' : 'green');
+                bar.classList.add(partial ? 'partial' : 'ok');
                 fill.style.width = '100%';
                 setText(pct, '100%');
-                setText(meta, `${message} · ${formatBytes(total)} to ${destinationLabel}`);
+                setText(meta, `${message} · to ${destinationLabel}`);
+                if (partial) {
+                    action.setAttribute('aria-label', 'Dismiss');
+                    action.dataset.tip = 'Dismiss';
+                    action.onclick = () => card.remove();
+                } else {
+                    action.remove();
+                    setTimeout(() => card.remove(), 3000);
+                }
+            },
+            cancelled() {
+                // The user's own choice, not an error: neutral, and it goes away by itself.
+                finish('cancelled', 'close', 'slate');
+                setText(pct, '');
+                setText(meta, `Cancelled · nothing was saved to ${destinationLabel}`);
                 action.remove();
                 setTimeout(() => card.remove(), 3000);
             },

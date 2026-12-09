@@ -28,8 +28,10 @@ public sealed class FilesController : ControllerBase {
     private readonly UploadService _uploads;
     private readonly PathResolver _paths;
     private readonly FileBrowserOptions _options;
+    private readonly ILogger<FilesController> _logger;
 
-    public FilesController(FileSystemService files, FolderSizeCache sizes, UploadService uploads, PathResolver paths, IOptions<FileBrowserOptions> options) {
+    public FilesController(FileSystemService files, FolderSizeCache sizes, UploadService uploads, PathResolver paths, IOptions<FileBrowserOptions> options, ILogger<FilesController> logger) {
+        _logger = logger;
         _files = files;
         _sizes = sizes;
         _uploads = uploads;
@@ -60,26 +62,47 @@ public sealed class FilesController : ControllerBase {
     /// &amp;inline=true serves a file for preview instead of as an attachment.
     /// </summary>
     [HttpGet("download")]
-    public async Task<IActionResult> Download([FromQuery(Name = "path")] string[] paths, bool inline = false) {
+    public Task<IActionResult> Download([FromQuery(Name = "path")] string[] paths, bool inline = false) => DownloadAsync(paths, inline);
+
+    /// <summary>
+    /// POST api/download (form field "path", repeated) — the same zip for a selection too large for a URL
+    /// (a few hundred paths overflow the query string). Read-only, so it needs no write header.
+    /// </summary>
+    [HttpPost("download")]
+    [Consumes("application/x-www-form-urlencoded", "multipart/form-data")]
+    [RequestFormLimits(ValueCountLimit = 200_000, KeyLengthLimit = 64)]
+    public Task<IActionResult> DownloadSelection([FromForm(Name = "path")] string[] paths) => DownloadAsync(paths, inline: false);
+
+    private async Task<IActionResult> DownloadAsync(string[] paths, bool inline) {
         if (paths.Length == 0) {
             throw FileBrowserException.BadRequest("Choose at least one file or folder to download.");
         }
 
         var physical = paths.Select(p => _paths.ToPhysical(p)).ToArray();
-        if (physical.Length == 1 && System.IO.File.Exists(physical[0])) {
-            return inline ? Preview(physical[0]) : PhysicalFile(physical[0], ContentTypeOf(physical[0]), Path.GetFileName(physical[0]), enableRangeProcessing: true);
+        if (physical.Length == 1 && System.IO.File.Exists(physical[0]) && !FileSystemService.IsBrokenLink(physical[0])) {
+            return inline ? Preview(physical[0]) : File(OpenRead(physical[0]), ContentTypeOf(physical[0]), Path.GetFileName(physical[0]), enableRangeProcessing: true);
         }
 
         foreach (var (virtualPath, p) in paths.Zip(physical)) {
-            if (!Path.Exists(p)) throw FileBrowserException.NotFound(PathResolver.Normalize(virtualPath));
+            if (!Path.Exists(p) || FileSystemService.IsBrokenLink(p)) throw FileBrowserException.NotFound(PathResolver.Normalize(virtualPath));
         }
 
-        var zipName = physical.Length == 1 ? $"{FileNameOrHome(physical[0])}.zip" : $"{_paths.RootName}-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
+        // One item: named after it. Several from one folder: after that folder. Otherwise after home.
+        var parents = physical.Select(p => Path.GetDirectoryName(p) ?? p).Distinct(PathResolver.PathComparer).ToList();
+        var zipName = physical.Length == 1
+            ? $"{FileNameOrHome(physical[0])}.zip"
+            : $"{(parents.Count == 1 ? FileNameOrHome(parents[0]) : _paths.RootName)}-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
         Response.ContentType = "application/zip";
-        Response.Headers.ContentDisposition = new System.Net.Mime.ContentDisposition { FileName = zipName }.ToString();
+        // RFC 6266: an ASCII fallback plus filename*=UTF-8'' for names such as "über.zip".
+        var disposition = new Microsoft.Net.Http.Headers.ContentDispositionHeaderValue("attachment");
+        disposition.SetHttpFileName(zipName);
+        Response.Headers.ContentDisposition = disposition.ToString();
         // ZipArchive writes its headers synchronously; allow that for this response only.
         HttpContext.Features.Get<IHttpBodyControlFeature>()!.AllowSynchronousIO = true;
-        await ZipStreamer.WriteAsync(Response.Body, physical, HttpContext.RequestAborted);
+        var skipped = await ZipStreamer.WriteAsync(Response.Body, physical, _paths.ShowHidden, HttpContext.RequestAborted);
+        if (skipped.Count > 0) {
+            _logger.LogWarning("Zip download left out {Count} unreadable item(s), e.g. {First}", skipped.Count, skipped[0]);
+        }
         return new EmptyResult();
     }
 
@@ -87,10 +110,11 @@ public sealed class FilesController : ControllerBase {
     [HttpPost("upload")]
     [Writable]
     [StreamedUpload]
-    public Task<BatchResult> Upload([FromQuery] string? path, [FromQuery] ConflictPolicy conflict = ConflictPolicy.Rename) {
+    public Task<BatchResult> Upload([FromQuery] string? path, [FromQuery] ConflictPolicy conflict = ConflictPolicy.Rename, [FromQuery] int files = 0) {
         var limit = HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
         if (limit is { IsReadOnly: false }) {
-            limit.MaxRequestBodySize = _options.MaxUploadBytes;
+            // Content is limited exactly while saving; this bounds the framing around it (files = how many the browser sends).
+            limit.MaxRequestBodySize = UploadService.RequestLimit(_options.MaxUploadBytes, files);
         }
         return _uploads.SaveAsync(path, Request, conflict, HttpContext.RequestAborted);
     }
@@ -124,11 +148,19 @@ public sealed class FilesController : ControllerBase {
         // Even a mislabelled file must never be run as a page: no sniffing, and a sandbox if it is opened directly.
         Response.Headers.XContentTypeOptions = "nosniff";
         Response.Headers.ContentSecurityPolicy = "sandbox; default-src 'none'";
-        return PhysicalFile(physical, type, enableRangeProcessing: true);
+        return File(OpenRead(physical), type, enableRangeProcessing: true);
     }
 
     private string FileNameOrHome(string physical) => Path.GetFileName(physical) is { Length: > 0 } n && physical != _paths.Root ? n : _paths.RootName;
 
     private static string ContentTypeOf(string physical) =>
         ContentTypes.TryGetContentType(physical, out var type) ? type : "application/octet-stream";
+
+    /// <summary>
+    /// Opens the file here, inside the action, so a file that is unreadable or vanished since the check becomes a
+    /// clean 403/404 from the exception filter instead of failing later while the response is sent (which the
+    /// framework logs as an unhandled exception).
+    /// </summary>
+    private static FileStream OpenRead(string physical) =>
+        new(physical, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 64 * 1024, useAsync: true);
 }

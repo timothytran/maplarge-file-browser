@@ -1,6 +1,6 @@
 import { h, isTyping, replaceChildren } from '../core/dom.js';
 import { ApiError, isAbort } from '../core/api.js';
-import { formatBytes, parentOf, plural } from '../core/format.js';
+import { formatBytes, formatCount, isUnreachableLink, linkNote, parentOf, plural } from '../core/format.js';
 import { moveFocus, retain, select, selectAll } from '../core/selection.js';
 import { sortEntries } from '../core/sorting.js';
 import { Store } from '../core/store.js';
@@ -118,6 +118,11 @@ export class FileBrowser {
     navigate(patch, { replace = false } = {}) {
         const current = pickUrlState(this.#store.state);
         const next = patch.open === false ? { ...DEFAULT_STATE } : { ...current, ...patch, open: true };
+        // "Location" only exists as a column in search results: leaving them drops that sort.
+        if (!next.query && next.sort === 'location') {
+            next.sort = DEFAULT_STATE.sort;
+            next.desc = DEFAULT_STATE.desc;
+        }
         const url = buildUrl(next);
         if (url !== location.pathname + location.search) {
             history[replace ? 'replaceState' : 'pushState'](null, '', url);
@@ -230,6 +235,10 @@ export class FileBrowser {
     }
 
     #activate(entry) {
+        if (isUnreachableLink(entry)) {
+            toast(this.#dialog, linkNote(entry));
+            return;
+        }
         if (entry.isDirectory) this.navigate({ path: entry.path, query: '', focus: '' });
         else this.navigate({ focus: entry.path, preview: true }, { replace: true });
     }
@@ -414,7 +423,8 @@ export class FileBrowser {
     }
 
     #onDialogKey(e) {
-        if (isTyping(e) || e.defaultPrevented) return;
+        // Keys pressed in a confirm or rename prompt belong to that prompt, not to the browser behind it.
+        if (isTyping(e) || e.defaultPrevented || e.target.closest?.('.fb-modal')) return;
         const ctrl = e.ctrlKey || e.metaKey;
         if (e.key === '/' || (ctrl && e.key.toLowerCase() === 'f')) {
             e.preventDefault();
@@ -456,27 +466,23 @@ export class FileBrowser {
 
             newFolder: async () => {
                 if (state().info?.readOnly || state().query) return;
-                const name = await askText(host, {
+                const created = await askText(host, {
                     title: 'New folder', text: `Inside ${state().path ? `/${state().path}` : state().info?.homeName ?? 'Home'}`,
                     label: 'Folder name', value: 'New folder', confirmText: 'Create folder', iconName: 'folderPlus', tone: 'amber',
+                    onSubmit: (name) => api.createFolder(state().path, name), // a taken or invalid name is shown in the dialog
                 });
-                if (!name) return;
-                await this.#run(async () => {
-                    const created = await api.createFolder(state().path, name);
-                    await this.#load({ focus: created.path });
-                });
+                if (created) await this.#run(() => this.#load({ focus: created.path }));
             },
 
             rename: async () => {
                 const [path] = selectedPaths();
                 const entry = this.#rows().find((e) => e.path === path);
-                if (!entry || selectedPaths().length !== 1) return;
-                const name = await askText(host, { title: `Rename ${entry.isDirectory ? 'folder' : 'file'}`, label: 'New name', value: entry.name, confirmText: 'Rename', selectStem: !entry.isDirectory });
-                if (!name || name === entry.name) return;
-                await this.#run(async () => {
-                    const renamed = await api.rename(entry.path, name);
-                    await this.#load({ focus: renamed.path });
+                if (!entry || selectedPaths().length !== 1 || state().info?.readOnly) return;
+                const renamed = await askText(host, {
+                    title: `Rename ${entry.isDirectory ? 'folder' : 'file'}`, label: 'New name', value: entry.name, confirmText: 'Rename', selectStem: !entry.isDirectory,
+                    onSubmit: (name) => (name === entry.name ? entry : api.rename(entry.path, name)),
                 });
+                if (renamed && renamed !== entry) await this.#run(() => this.#load({ focus: renamed.path }));
             },
 
             remove: async () => {
@@ -492,8 +498,14 @@ export class FileBrowser {
                 });
                 if (!ok) return;
                 await this.#run(async () => {
+                    // Keep the place: focus the row after the deleted ones (or before, at the end of the list).
+                    const rows = this.#rows();
+                    const gone = new Set(paths);
+                    const first = rows.findIndex((e) => gone.has(e.path));
+                    const next = rows.slice(first + 1).find((e) => !gone.has(e.path)) ?? rows.slice(0, Math.max(first, 0)).reverse().find((e) => !gone.has(e.path));
                     this.#report(await api.delete(paths), 'Deleted');
-                    await this.#load();
+                    await this.#load({ focus: next?.path });
+                    this.list.focus(); // the arrow keys carry on from there
                 });
             },
 
@@ -503,8 +515,14 @@ export class FileBrowser {
                 const { clipboard } = state();
                 const path = typeof into === 'string' ? into : state().path;
                 if (!clipboard || (state().query && typeof into !== 'string')) return;
+                // Cutting and pasting into the same folder changes nothing: say so, and keep the clipboard.
+                const sources = clipboard.mode === 'cut' ? clipboard.paths.filter((p) => parentOf(p) !== path) : clipboard.paths;
+                if (sources.length === 0) {
+                    toast(this.#dialog, clipboard.paths.length === 1 ? 'That item is already in this folder.' : 'Those items are already in this folder.');
+                    return;
+                }
                 await this.#run(async () => {
-                    const result = clipboard.mode === 'cut' ? await api.move(clipboard.paths, path) : await api.copy(clipboard.paths, path);
+                    const result = clipboard.mode === 'cut' ? await api.move(sources, path) : await api.copy(sources, path);
                     this.#report(result, clipboard.mode === 'cut' ? 'Moved' : 'Copied');
                     if (clipboard.mode === 'cut') this.#setClipboard(null);
                     await this.#load({ focus: result.succeeded[0]?.path });
@@ -520,12 +538,10 @@ export class FileBrowser {
             download: () => {
                 const paths = selectedPaths();
                 if (paths.length === 0) return;
-                // An <a download> keeps the page and lets the browser show its own progress.
-                const link = h('a', { href: api.downloadUrl(paths), download: '' });
-                document.body.append(link);
-                link.click();
-                link.remove();
+                // The browser's own download keeps the page and shows its own progress.
+                api.startDownload(paths, { onError: (message) => toast(this.#dialog, message, 'error') });
             },
+            downloadPath: (path) => api.startDownload([path], { onError: (message) => toast(this.#dialog, message, 'error') }),
 
             upload: (files, destination) => this.#upload(files, destination ?? state().path),
 
@@ -540,7 +556,7 @@ export class FileBrowser {
                     await navigator.clipboard.writeText(url);
                     toast(host, 'Link copied: it opens exactly this view.', 'success');
                 } catch {
-                    await askText(host, { title: 'Copy this link', label: 'Link', value: url, confirmText: 'Done', iconName: 'link' });
+                    await askText(host, { title: 'Copy this link', label: 'Link', value: url, confirmText: 'Done', iconName: 'link', emptyMessage: null });
                 }
             },
         };
@@ -549,7 +565,7 @@ export class FileBrowser {
     #toClipboard(mode, paths) {
         if (paths.length === 0 || this.#store.state.info?.readOnly) return;
         this.#setClipboard({ mode, paths });
-        toast(this.#dialog, `${plural(paths.length, 'item')} ${mode === 'cut' ? 'cut' : 'copied'}: open a folder and paste (Ctrl+V).`);
+        toast(this.#dialog, `${plural(paths.length, 'item')} ${mode === 'cut' ? 'cut' : 'copied'}: open a folder and paste (${MOD}V).`);
     }
 
     /** The clipboard survives a reload (sessionStorage), so you can cut, follow a bookmark and paste. */
@@ -563,33 +579,69 @@ export class FileBrowser {
         const destination = folder ?? this.#store.state.path;
         try {
             const files = await collectDroppedFiles(dataTransfer);
-            if (files.length) await this.#upload(files, destination);
+            const outcome = files.length ? await this.#upload(files, destination) : 'done';
+            // After a cancel, don't go on creating folders the user just stopped.
+            if (outcome !== 'cancelled' && files.emptyFolders?.length) await this.#createEmptyFolders(files.emptyFolders, destination);
         } catch (error) {
             toast(this.#dialog, `Could not read the dropped items: ${error.message}`, 'error');
         }
     }
 
+    /** Recreates dropped folders that had nothing in them (and so no file to carry their path). */
+    async #createEmptyFolders(relativePaths, destination) {
+        if (this.#store.state.info?.readOnly) return;
+        await this.#run(async () => {
+            for (const relative of relativePaths) {
+                let parent = destination;
+                for (const name of relative.split('/')) {
+                    try {
+                        await this.#api.createFolder(parent, name);
+                    } catch (error) {
+                        if (!(error instanceof ApiError && error.status === 409)) throw error; // already there: fine
+                    }
+                    parent = parent ? `${parent}/${name}` : name;
+                }
+            }
+            const { path, query } = this.#store.state;
+            if (!query && (destination === path || parentOf(destination) === path)) await this.#load();
+        });
+    }
+
     async #upload(files, destination) {
         const info = this.#store.state.info;
-        if (info?.readOnly) return;
+        if (info?.readOnly) return 'failed';
         const total = files.reduce((sum, f) => sum + f.file.size, 0);
         if (info && total > info.maxUploadBytes) {
-            toast(this.#dialog, `That is ${formatBytes(total)}; the server accepts up to ${formatBytes(info.maxUploadBytes)} per upload.`, 'error');
-            return;
+            // Rounded figures can look equal ("2.9 MB" and "2.9 MB"): then give exact byte counts.
+            const [have, limit] = formatBytes(total) === formatBytes(info.maxUploadBytes)
+                ? [`${formatCount(total)} bytes`, `${formatCount(info.maxUploadBytes)} bytes`]
+                : [formatBytes(total), formatBytes(info.maxUploadBytes)];
+            toast(this.#dialog, `That is ${have}; the server accepts up to ${limit} per upload.`, 'error');
+            return 'failed';
         }
 
         const { promise, abort } = this.#api.upload(destination, files, { onProgress: (loaded, size) => line.progress(loaded, size) });
         const line = this.uploads.add(files, destination ? `/${destination}` : info?.homeName ?? 'Home', abort);
         try {
             const result = await promise;
-            line.done(`${plural(result.succeeded.length, 'file')} uploaded${result.failed.length ? `, ${result.failed.length} failed` : ''}`);
+            if (result.succeeded.length === 0 && result.failed.length > 0) {
+                line.failed(result.failed.length === 1 ? result.failed[0].error : `None of the ${result.failed.length} files could be saved.`);
+            } else {
+                line.done(`${plural(result.succeeded.length, 'file')} uploaded${result.failed.length ? `, ${result.failed.length} failed` : ''}`, { partial: result.failed.length > 0 });
+            }
             this.#report(result, 'Uploaded', { quietSuccess: true });
             const { path, query } = this.#store.state;
             if (!query && (destination === path || parentOf(destination) === path)) {
                 await this.#load({ focus: destination === path ? result.succeeded[0]?.path : destination });
             }
+            return result.succeeded.length ? 'done' : 'failed';
         } catch (error) {
-            line.failed(isAbort(error) ? 'Upload cancelled' : error.message);
+            if (!isAbort(error)) {
+                line.failed(error.message);
+                return 'failed';
+            }
+            line.cancelled(); // the server saves an upload whole or not at all, so nothing arrived
+            return 'cancelled';
         }
     }
 
@@ -607,7 +659,10 @@ export class FileBrowser {
     /** Summarizes a BatchResult: one success toast, and the reason for each failure. */
     #report(result, verb, { quietSuccess = false } = {}) {
         if (result.succeeded.length && !quietSuccess) toast(this.#dialog, `${verb} ${plural(result.succeeded.length, 'item')}.`, 'success');
-        for (const failure of result.failed.slice(0, 3)) toast(this.#dialog, `${failure.path}: ${failure.error}`, 'error');
+        for (const failure of result.failed.slice(0, 3)) {
+            // Most server messages already name the item; only add the path when this one does not.
+            toast(this.#dialog, failure.error.includes(failure.path) ? failure.error : `${failure.path}: ${failure.error}`, 'error');
+        }
         if (result.failed.length > 3) toast(this.#dialog, `…and ${result.failed.length - 3} more failed.`, 'error');
     }
 }

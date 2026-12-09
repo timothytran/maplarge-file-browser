@@ -9,8 +9,25 @@ public sealed record FileEntry(
     string Name,
     string Path,
     bool IsDirectory,
-    long? Size,            // null for folders: their size is computed separately (see FolderSizes)
-    DateTime Modified);    // UTC
+    long? Size,            // null for folders (their size is computed separately, see FolderSizes) and unreachable links
+    DateTime Modified,     // UTC
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    LinkStatus? Link = null); // set only for symbolic links: where it leads
+
+/// <summary>Where a symbolic link leads. Only <see cref="Inside"/> links can be opened; any link can be renamed or deleted.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<LinkStatus>))]
+public enum LinkStatus {
+    /// <summary>To an item in the home folder: opens, and shows the size, of what it points to.</summary>
+    Inside,
+    /// <summary>Outside the home folder, which the browser never opens.</summary>
+    Outside,
+    /// <summary>To nothing (the target is gone) or round in a loop.</summary>
+    Broken,
+    /// <summary>To a hidden item while hidden files are off: the link is treated as hidden too.</summary>
+    Hidden,
+}
+
+public sealed record LinkInfo(LinkStatus Status, string? CanonicalTarget);
 
 public sealed record ListingTotals(int FolderCount, int FileCount, long FileBytes);
 
@@ -25,7 +42,13 @@ public sealed record SearchResponse(
     int Scanned,           // entries looked at
     long ElapsedMs);
 
-public sealed record FolderSize(long Bytes, int Files, int Folders);
+public sealed record FolderSize(
+    long Bytes,
+    int Files,
+    int Folders,
+    // The server could not read some of it (or, when Bytes is 0 and nothing was counted, any of it): the figures are lower bounds.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    bool Unreadable = false);
 
 /// <summary>Recursive size of a folder, plus the same figure for each of its immediate subfolders.</summary>
 public sealed record FolderSizes(
@@ -52,7 +75,7 @@ public sealed record DeleteRequest(IReadOnlyList<string> Paths);
 
 public sealed record RenameRequest(string Path, string NewName);
 
-public sealed record CreateFolderRequest(string Parent, string Name);
+public sealed record CreateFolderRequest(string? Parent, string Name); // Parent: null or "" = home
 
 public sealed record ItemError(string Path, string Error);
 
